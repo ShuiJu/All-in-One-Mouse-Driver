@@ -17,9 +17,8 @@ import (
 var embeddedAssets embed.FS
 
 type rgbaBitmap struct {
-	w, h   int
-	handle uintptr
-	bgra   []byte
+	w, h int
+	bgra []byte
 }
 
 type scaledMouseKey struct {
@@ -36,28 +35,25 @@ var (
 )
 
 func loadPNGAsset(name string) (*rgbaBitmap, error) {
-	raw, err := embeddedAssets.ReadFile("assets/mice/" + name + ".png")
+	f, err := embeddedAssets.Open("assets/mice/" + name + ".png")
 	if err != nil {
 		return nil, err
 	}
-	src, err := png.Decode(bytes.NewReader(raw))
+	defer f.Close()
+	src, err := png.Decode(f)
 	if err != nil {
 		return nil, err
 	}
 	b := src.Bounds()
-	w, h := b.Dx(), b.Dy()
-	hbmp, px, err := createTopDownDIB(0, w, h)
-	if err != nil {
-		return nil, err
-	}
-	// Draw into the DIB's storage directly; image.RGBA premultiplies on write.
-	rgba := image.RGBA{Pix: px, Stride: w * 4, Rect: image.Rect(0, 0, w, h)}
-	draw.Draw(&rgba, rgba.Rect, src, b.Min, draw.Src)
-	// Convert RGBA to BGRA without multiplying by alpha again.
+	rgba := image.NewRGBA(b)
+	// image.RGBA premultiplies on write. Swap channels without multiplying
+	// by alpha a second time.
+	draw.Draw(rgba, b, src, b.Min, draw.Src)
+	px := rgba.Pix
 	for i := 0; i < len(px); i += 4 {
 		px[i], px[i+2] = px[i+2], px[i]
 	}
-	return &rgbaBitmap{w: w, h: h, handle: hbmp, bgra: px}, nil
+	return &rgbaBitmap{w: b.Dx(), h: b.Dy(), bgra: px}, nil
 }
 
 func scaledMouseBitmap(key string, maxW, maxH int) (w, h int, bgra []byte, ok bool) {
@@ -109,11 +105,6 @@ func scaledMouseAsset(key string, maxW, maxH int) *rgbaBitmap {
 }
 
 func releaseScaledMouseCache() {
-	for _, b := range scaledMouseCache {
-		if b.handle != 0 {
-			gdiDelete.Call(b.handle)
-		}
-	}
 	scaledMouseCache = nil
 }
 
@@ -130,53 +121,99 @@ func scalePremulBGRA(src []byte, sw, sh, dw, dh int) []byte {
 	dst := make([]byte, dn)
 	switch {
 	case sw == dw:
-		resampleBGRA(dst, src, dh, sh, dw, dw, 1, sw, 1, 0.5)
+		resampleBGRAVertical(dst, src, dh, sh, sw, 0.5)
 	case sh == dh:
-		resampleBGRA(dst, src, dw, sw, dh, 1, dw, 1, sw, 0.5)
+		resampleBGRAHorizontal(dst, src, dw, sw, sh, 0.5)
 	case float64(dw)*float64(sh) <= float64(sw)*float64(dh):
-		// Filter the axis giving the smaller intermediate first; round only at the end.
-		tmp := make([]float64, bgraSize(dw, sh))
-		resampleBGRA(tmp, src, dw, sw, sh, 1, dw, 1, sw, 0)
-		resampleBGRA(dst, tmp, dh, sh, dw, dw, 1, dw, 1, 0.5)
+		// Filter the axis giving the smaller intermediate first. Store
+		// fractional channel values so they round to bytes only at the end.
+		tmp := make([]float32, bgraSize(dw, sh))
+		resampleBGRAHorizontal(tmp, src, dw, sw, sh, 0)
+		resampleBGRAVertical(dst, tmp, dh, sh, dw, 0.5)
 	default:
-		tmp := make([]float64, bgraSize(sw, dh))
-		resampleBGRA(tmp, src, dh, sh, sw, sw, 1, sw, 1, 0)
-		resampleBGRA(dst, tmp, dw, sw, dh, 1, dw, 1, sw, 0.5)
+		tmp := make([]float32, bgraSize(sw, dh))
+		resampleBGRAVertical(tmp, src, dh, sh, sw, 0)
+		resampleBGRAHorizontal(dst, tmp, dw, sw, dh, 0.5)
 	}
 	return dst
 }
 
-type bgraSample interface{ byte | float64 }
+type bgraSample interface{ byte | float32 }
 
-// Strides are in pixels, along and between lines on the filtered axis.
-func resampleBGRA[D, S bgraSample](dst []D, src []S, dn, sn, lines, dStep, dLine, sStep, sLine int, bias float64) {
-	ratio := float64(sn) / float64(dn)
-	for i := range dn {
-		var lo, hi float64
-		if dn < sn {
-			lo, hi = float64(i)*ratio, min(float64(i+1)*ratio, float64(sn))
-		} else {
-			// A one-pixel integration window is equivalent to bilinear weights.
-			lo = max(0, min((float64(i)+0.5)*ratio-0.5, float64(sn-1)))
-			hi = lo + 1
+type resampleWindow struct {
+	left, right, inv float64
+	first, last      int
+}
+
+func bgraWindow(i, dn, sn int, ratio float64) resampleWindow {
+	var lo, hi float64
+	if dn < sn {
+		lo, hi = float64(i)*ratio, min(float64(i+1)*ratio, float64(sn))
+	} else {
+		// A one-pixel integration window is equivalent to bilinear weights.
+		lo = max(0, min((float64(i)+0.5)*ratio-0.5, float64(sn-1)))
+		hi = lo + 1
+	}
+	first, last := int(lo), int(math.Ceil(hi))-1
+	return resampleWindow{float64(first+1) - lo, hi - float64(last), 1 / (hi - lo), first, last}
+}
+
+func resampleBGRAPixel[D, S bgraSample](dst []D, src []S, step int, w resampleWindow, bias float64) {
+	p := w.first * step
+	pix := src[p : p+4]
+	if w.first == w.last {
+		for k := range 4 {
+			dst[k] = D(float64(pix[k]) + bias)
 		}
-		first, end := int(lo), int(math.Ceil(hi))
-		inv := 1 / (hi - lo)
-		for line := range lines {
-			var sum [4]float64
-			for j := first; j < end; j++ {
-				weight := min(hi, float64(j+1)) - max(lo, float64(j))
-				p := (j*sStep + line*sLine) * 4
-				pix := src[p : p+4]
-				for k := range sum {
-					sum[k] += float64(pix[k]) * weight
-				}
+		return
+	}
+	var sum [4]float64
+	for k := range sum {
+		sum[k] = float64(pix[k]) * w.left
+	}
+	for j := w.first + 1; j < w.last; j++ {
+		p = j * step
+		pix = src[p : p+4]
+		for k := range sum {
+			sum[k] += float64(pix[k])
+		}
+	}
+	p = w.last * step
+	pix = src[p : p+4]
+	for k, v := range sum {
+		dst[k] = D((v+float64(pix[k])*w.right)*w.inv + bias)
+	}
+}
+
+func resampleBGRAHorizontal[D, S bgraSample](dst []D, src []S, dw, sw, h int, bias float64) {
+	ratio := float64(sw) / float64(dw)
+	ds, ss := dw*4, sw*4
+	// Cache a strip of weights on the stack, then walk each row contiguously
+	// instead of crossing all rows at each column.
+	var windows [64]resampleWindow
+	for x := 0; x < dw; x += len(windows) {
+		strip := windows[:min(len(windows), dw-x)]
+		for i := range strip {
+			strip[i] = bgraWindow(x+i, dw, sw, ratio)
+		}
+		for y := range h {
+			row := src[y*ss : (y+1)*ss]
+			out := dst[y*ds+x*4 : y*ds+(x+len(strip))*4]
+			for i, w := range strip {
+				resampleBGRAPixel(out[i*4:i*4+4], row, 4, w, bias)
 			}
-			p := (i*dStep + line*dLine) * 4
-			pix := dst[p : p+4]
-			for k, v := range sum {
-				pix[k] = D(v*inv + bias)
-			}
+		}
+	}
+}
+
+func resampleBGRAVertical[D, S bgraSample](dst []D, src []S, dh, sh, w int, bias float64) {
+	ratio := float64(sh) / float64(dh)
+	stride := w * 4
+	for y := range dh {
+		window := bgraWindow(y, dh, sh, ratio)
+		out := dst[y*stride : (y+1)*stride]
+		for x := range w {
+			resampleBGRAPixel(out[x*4:x*4+4], src[x*4:], stride, window, bias)
 		}
 	}
 }
@@ -197,11 +234,6 @@ func loadAppIcon() {
 
 func releaseMouseImages() {
 	releaseScaledMouseCache()
-	for _, b := range mouseBitmaps {
-		if b != nil && b.handle != 0 {
-			gdiDelete.Call(b.handle)
-		}
-	}
 	mouseBitmaps = map[string]*rgbaBitmap{}
 }
 

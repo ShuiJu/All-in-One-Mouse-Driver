@@ -27,6 +27,7 @@ type Engine struct {
 	io                     sync.Mutex
 	path                   string
 	state                  State
+	published              atomic.Pointer[State] // Immutable, independent of mu and io.
 	hw                     Hardware
 	foreground             func() (string, error)
 	conflicts              func() map[string]bool
@@ -139,7 +140,8 @@ func (e *Engine) NotifyMouseActivity(path string) bool {
 	return true
 }
 
-// SetNotify is set before Run starts. It must only post a message, not read state.
+// SetNotify is set before Run starts. Run calls fn after publishing each step.
+// The callback should return quickly (for example, by posting a message).
 func (e *Engine) SetNotify(fn func()) { e.changed = fn }
 func (e *Engine) SetVisible(v bool) {
 	e.visible.Store(v)
@@ -177,38 +179,50 @@ func NewEngine(path string, hw Hardware, fg func() (string, error), conflicts fu
 	if err != nil {
 		return nil, err
 	}
-	return &Engine{
+	e := &Engine{
 		path: path, hw: hw, foreground: fg, conflicts: conflicts,
 		last: map[string]Parameters{}, batteryAt: map[string]time.Time{},
 		recoveryTargets: map[string]bool{}, recoveryRequested: map[string]bool{}, recoveryLastNano: map[string]int64{},
 		wake:  make(chan struct{}, 1),
 		state: State{Config: c, Devices: []Device{}, Events: []Event{}, Conflicts: map[string]bool{}},
-	}, nil
-}
-func (e *Engine) Snapshot() State {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	return e.snapshotLocked()
-}
-
-// TrySnapshot keeps UI message dispatch responsive while device I/O holds mu.
-func (e *Engine) TrySnapshot() (State, bool) {
-	if !e.mu.TryLock() {
-		return State{}, false
 	}
-	defer e.mu.Unlock()
-	return e.snapshotLocked(), true
+	e.publishLocked()
+	return e, nil
 }
 
-func (e *Engine) snapshotLocked() State {
-	s := e.state
+// Snapshot returns a caller-owned copy of the last committed state without
+// waiting for device I/O or for another engine operation to finish.
+func (e *Engine) Snapshot() State {
+	return cloneState(*e.published.Load())
+}
+
+// publishLocked detaches the committed state from the mutable working state.
+// Call with mu held or while constructing the engine.
+func (e *Engine) publishLocked() {
+	s := cloneState(e.state)
+	e.published.Store(&s)
+}
+
+func cloneState(s State) State {
 	s.Config = Clone(s.Config)
 	s.Devices = append([]Device{}, s.Devices...)
-	s.Events = append([]Event{}, s.Events...)
-	s.Conflicts = map[string]bool{}
-	for k, v := range e.state.Conflicts {
-		s.Conflicts[k] = v
+	for i := range s.Devices {
+		d := &s.Devices[i]
+		if d.Battery != nil {
+			battery := *d.Battery
+			d.Battery = &battery
+		}
+		if d.Applied != nil {
+			applied := *d.Applied
+			d.Applied = &applied
+		}
 	}
+	s.Events = append([]Event{}, s.Events...)
+	conflicts := make(map[string]bool, len(s.Conflicts))
+	for k, v := range s.Conflicts {
+		conflicts[k] = v
+	}
+	s.Conflicts = conflicts
 	return s
 }
 func (e *Engine) event(s string) {
@@ -237,18 +251,20 @@ func (e *Engine) Update(c Config) error {
 	}
 	e.state.Config = c
 	e.event("配置已保存")
+	e.publishLocked()
 	e.Wake()
 	return nil
 }
 func (e *Engine) Capture(profileID string) error {
-	if _, ok := e.Snapshot().Config.Find(profileID); !ok {
-		return fmt.Errorf("配置不存在")
-	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	if _, ok := e.state.Config.Find(profileID); !ok {
+		return fmt.Errorf("配置不存在")
+	}
 	e.captureBrand = "program"
 	e.captureProfile = profileID
 	e.state.CaptureUntil = time.Now().Add(5 * time.Second).UnixMilli()
+	e.publishLocked()
 	e.Wake()
 	return nil
 }
@@ -256,6 +272,7 @@ func (e *Engine) CancelCapture() {
 	e.mu.Lock()
 	e.captureBrand = ""
 	e.state.CaptureUntil = 0
+	e.publishLocked()
 	e.mu.Unlock()
 }
 func (e *Engine) Run(ctx context.Context) {
@@ -309,14 +326,20 @@ func (e *Engine) step(force bool) {
 	statusRefresh := e.statusRefreshRequested.Swap(false)
 	scanNow := force || e.lastScan.IsZero() || requested || statusRefresh
 	refreshBattery := scanNow
+	var scanned []Device
+	var scanErr error
 	if scanNow {
-		e.cachedDevices, e.cachedError = e.hw.Discover()
+		scanned, scanErr = e.hw.Discover()
 		e.lastScan = time.Now()
 		e.scans.Add(1)
 	}
-	devices, discoverErr := append([]Device(nil), e.cachedDevices...), e.cachedError
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	// Recovery activity can also replace the cache, so access it under mu.
+	if scanNow {
+		e.cachedDevices, e.cachedError = scanned, scanErr
+	}
+	devices, discoverErr := append([]Device(nil), e.cachedDevices...), e.cachedError
 	removedPaths := e.removedPaths
 	e.removedPaths = nil
 	recoveryActivity := map[string]bool{}
@@ -550,6 +573,7 @@ func (e *Engine) step(force bool) {
 		pending = true
 	}
 	e.recoveryPending.Store(pending)
+	e.publishLocked()
 }
 func (e *Engine) ApplyManual(id, kind string) error {
 	e.io.Lock()
@@ -575,6 +599,7 @@ func (e *Engine) ApplyManual(id, kind string) error {
 			return fmt.Errorf("请先在我的配置中暂停自动切换")
 		}
 		params := p.ForDevice(*d)
+		defer e.publishLocked()
 		if err := e.hw.Apply(*d, params); err != nil {
 			delete(e.recoveryTargets, id)
 			delete(e.recoveryLastNano, id)

@@ -31,6 +31,7 @@ func (c *renderCanvas) fillRect(x, y, w, h int, color uint32, alpha uint8) {
 	if x0 >= x1 || y0 >= y1 {
 		return
 	}
+	c.flushGDI()
 	stride := c.w * 4
 	start := y0*stride + x0*4
 	width := (x1 - x0) * 4
@@ -284,6 +285,7 @@ func (c *renderCanvas) rasterDrawRound(l, t, r, b, radius float32, yLimit int, p
 	if x0 >= x1 || y0 >= y1 {
 		return
 	}
+	c.flushGDI()
 	shape := rasterMakeRound(l, t, r, b, radius)
 	sw := p.stroke
 	var inner rasterRound
@@ -406,6 +408,10 @@ func (c *renderCanvas) drawSoftShadow(x, y, w, h int, radius, blur float32, offs
 	shape := rasterMakeRound(l, t, r, b, radius)
 	x0, x1 := rasterPixelSpan(l-blur, r+blur, 0, c.w)
 	y0, y1 := rasterPixelSpan(t-blur, b+blur, 0, c.h)
+	if x0 >= x1 || y0 >= y1 {
+		return
+	}
+	c.flushGDI()
 	stride := c.w * 4
 	invBlur := min(1/blur, math.MaxFloat32)
 	for yy := y0; yy < y1; yy++ {
@@ -446,6 +452,7 @@ func (c *renderCanvas) drawRadialGlow(cx, cy, rx, ry float32, color uint32, maxA
 	if y0 >= y1 {
 		return
 	}
+	c.flushGDI()
 	invX, invY := min(1/rx, math.MaxFloat32), min(1/ry, math.MaxFloat32)
 	stride := c.w * 4
 	// Outside this contour the falloff rounds to zero. The remaining
@@ -507,6 +514,10 @@ func (c *renderCanvas) drawLineAA(x0, y0, x1, y1, width float32, color uint32, a
 	outer := r + 0.5
 	inner := r - 0.5
 	yLo, yHi := rasterPixelSpan(y0-outer, y1+outer, 0, c.h)
+	if yLo >= yHi {
+		return
+	}
+	c.flushGDI()
 	stride := c.w * 4
 	for y := yLo; y < yHi; y++ {
 		dy := float32(y) + 0.5 - y0
@@ -576,33 +587,43 @@ func (c *renderCanvas) drawToggleSwitch(x, y, w, h int, on, hovered, enabled boo
 	if w <= 0 || h <= 0 {
 		return
 	}
-	track, border, thumb := uint32(0x333c49), uint32(0x495564), uint32(0xcbd6e6)
-	if !enabled {
-		track, border, thumb = 0x2a3038, 0x363e49, 0x75808d
-		if on {
-			track, border, thumb = 0x324260, 0x465575, 0x8b9cb9
-		}
-	} else if on {
-		track, border, thumb = 0x396cf4, 0x6490ff, 0xffffff
-		if hovered {
-			track, border = 0x5283ff, 0x82a6ff
-		}
-	} else if hovered {
-		track, border, thumb = 0x414e60, 0x62728a, 0xe4edfa
+	type togglePalette struct{ track, border, thumb uint32 }
+	var palette togglePalette
+	switch {
+	case !enabled && on:
+		palette = togglePalette{0x324260, 0x465575, 0x8b9cb9}
+	case !enabled:
+		palette = togglePalette{0x2a3038, 0x363e49, 0x75808d}
+	case on && hovered:
+		palette = togglePalette{0x5283ff, 0x82a6ff, 0xffffff}
+	case on:
+		palette = togglePalette{0x396cf4, 0x6490ff, 0xffffff}
+	case hovered:
+		palette = togglePalette{0x414e60, 0x62728a, 0xe4edfa}
+	default:
+		palette = togglePalette{0x333c49, 0x495564, 0xcbd6e6}
 	}
 	knob := float32(min(w, h)) * 0.5
-	c.fillStrokeRoundRect(x, y, w, h, knob, track, border)
+	c.fillStrokeRoundRect(x, y, w, h, knob, palette.track, palette.border)
 	cx := float32(x) + knob
 	if on {
 		cx = float32(x) + float32(w) - knob
 	}
-	c.fillCircle(cx, float32(y)+float32(h)*0.5, knob*0.73, thumb, 255)
+	c.fillCircle(cx, float32(y)+float32(h)*0.5, knob*0.73, palette.thumb, 255)
 }
 
 func (c *renderCanvas) drawBatteryIcon(x, y, w, h, pct int, known, charging bool) {
 	if w <= 0 || h <= 0 {
 		return
 	}
+	const (
+		outlineColor = 0x91a2bb
+		healthyColor = 0x61d2a0
+		mediumColor  = 0xefbb70
+		lowColor     = 0xf0777d
+		chargingFill = 0x398b77
+		chargingMark = 0xf3f8ff
+	)
 	l, t := float32(x), float32(y)
 	fw, fh := float32(w), float32(h)
 	terminal := max(1, fw*0.13)
@@ -610,32 +631,31 @@ func (c *renderCanvas) drawBatteryIcon(x, y, w, h, pct int, known, charging bool
 	r := l + body
 	stroke := min(min(body, fh)*0.25, max(1, fh*0.10))
 	radius := min(body*0.25, fh*0.24)
-	outline := uint32(0x91a2bb)
-	c.rasterFillRound(r, t+fh*0.32, l+fw, t+fh*0.68, fh*0.10, outline, 255)
-	c.rasterStrokeRound(l, t, r, t+fh, radius, stroke, outline, 255)
+	c.rasterFillRound(r, t+fh*0.32, l+fw, t+fh*0.68, fh*0.10, outlineColor, 255)
+	c.rasterStrokeRound(l, t, r, t+fh, radius, stroke, outlineColor, 255)
 	cx, cy := l+body*0.5, t+fh*0.5
 	if known && pct > 0 {
 		pad := stroke + min(fh, body)*0.06
 		fillW := (body - 2*pad) * float32(min(pct, 100)) / 100
-		fillColor := uint32(0x61d2a0)
-		if charging {
-			fillColor = 0x398b77
-		} else if pct <= 20 {
-			fillColor = 0xf0777d
-		} else if pct <= 45 {
-			fillColor = 0xefbb70
+		fillColor := uint32(healthyColor)
+		switch {
+		case charging:
+			fillColor = chargingFill
+		case pct <= 20:
+			fillColor = lowColor
+		case pct <= 45:
+			fillColor = mediumColor
 		}
 		c.rasterFillRound(l+pad, t+pad, l+pad+fillW, t+fh-pad, max(0, radius-pad), fillColor, 255)
 	}
 	scale := min(body, fh)
 	if charging {
-		mark := uint32(0xf3f8ff)
 		width := max(1, scale*0.11)
-		c.drawLineAA(cx+scale*0.09, cy-scale*0.29, cx-scale*0.12, cy, width, mark, 255)
-		c.drawLineAA(cx-scale*0.12, cy, cx+scale*0.13, cy, width, mark, 255)
-		c.drawLineAA(cx+scale*0.13, cy, cx-scale*0.08, cy+scale*0.29, width, mark, 255)
+		c.drawLineAA(cx+scale*0.09, cy-scale*0.29, cx-scale*0.12, cy, width, chargingMark, 255)
+		c.drawLineAA(cx-scale*0.12, cy, cx+scale*0.13, cy, width, chargingMark, 255)
+		c.drawLineAA(cx+scale*0.13, cy, cx-scale*0.08, cy+scale*0.29, width, chargingMark, 255)
 	} else if !known {
-		c.drawLineAA(cx-scale*0.17, cy, cx+scale*0.17, cy, max(1, scale*0.10), outline, 255)
+		c.drawLineAA(cx-scale*0.17, cy, cx+scale*0.17, cy, max(1, scale*0.10), outlineColor, 255)
 	}
 }
 
@@ -656,6 +676,10 @@ func (c *renderCanvas) drawVectorIcon(name string, x, y, size int, color uint32,
 	var scratch [tile * tile * 4]byte
 	x0, x1 := rasterClipExtent(x, size, c.w)
 	y0, y1 := rasterClipExtent(y, size, c.h)
+	if x0 >= x1 || y0 >= y1 {
+		return
+	}
+	c.flushGDI()
 	for yy := y0; yy < y1; yy += tile {
 		for xx := x0; xx < x1; xx += tile {
 			w, h := min(tile, x1-xx), min(tile, y1-yy)
@@ -667,7 +691,11 @@ func (c *renderCanvas) drawVectorIcon(name string, x, y, size int, color uint32,
 				dst := c.bits[start : start+w*4]
 				src := mask.bits[row*w*4 : (row+1)*w*4]
 				for col := range w {
-					a := uint32(src[col*4])*uint32(alpha) + 128
+					coverage := src[col*4]
+					if coverage == 0 {
+						continue
+					}
+					a := uint32(coverage)*uint32(alpha) + 128
 					rasterPaintPixel(dst[col*4:], color, (a+(a>>8))>>8)
 				}
 			}
@@ -767,14 +795,10 @@ func (c *renderCanvas) rasterIcon(name string, originX, originY, scale float32, 
 	case "mouse":
 		box(5.5, 2.8, 18.5, 21.2, 6.5)
 		line(12, 6.5, 12, 10.5)
-	case "upload", "download":
+	case "download":
 		path(4.5, 15, 4.5, 19, 6, 20.5, 18, 20.5, 19.5, 19, 19.5, 15)
 		line(12, 3.5, 12, 15.5)
-		if name == "upload" {
-			path(7.5, 8, 12, 3.5, 16.5, 8)
-		} else {
-			path(7.5, 11, 12, 15.5, 16.5, 11)
-		}
+		path(7.5, 11, 12, 15.5, 16.5, 11)
 	case "target":
 		ring(12, 12, 8.3)
 		dot(12, 12, 2.2)

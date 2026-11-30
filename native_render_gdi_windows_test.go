@@ -31,35 +31,61 @@ func TestDIBCanvasMixedTextAndRaster(t *testing.T) {
 	}
 	c.clear(0x123456)
 	bg := []byte{0x56, 0x34, 0x12}
-	c.drawText(&fonts, "Mouse Hub", 4, 4, 140, 32, 20, 600, 0xe9effa, 0x20, false)
-	var glyphPixels int
+	c.drawText(&fonts, "Mouse", 4, 4, 85, 32, 20, 600, 0xe9effa, dtSingleLine, false)
+	c.drawText(&fonts, "Hub", 88, 4, 56, 32, 20, 600, 0xe9effa, dtSingleLine, false)
+	if !c.gdiDirty {
+		t.Fatal("text did not defer GDI synchronization")
+	}
+	c.fillRect(-2, -2, 1, 1, 0, 255)
+	if !c.gdiDirty {
+		t.Fatal("a clipped-out draw flushed pending text")
+	}
+	// Use the software renderer, not an explicit flush, before reading bits.
+	c.fillRect(0, 0, 2, 2, 0x0000ff, 255)
+	if c.gdiDirty {
+		t.Fatal("software drawing did not synchronize pending text")
+	}
+	var glyphPixels [2]int
+	var glyphOffset int
 	for y := 4; y < 36; y++ {
 		for x := 4; x < 144; x++ {
 			i := (y*c.w + x) * 4
 			if !bytes.Equal(c.bits[i:i+3], bg) {
-				glyphPixels++
+				label := 0
+				if x >= 88 {
+					label = 1
+				}
+				glyphPixels[label]++
+				glyphOffset = i
 			}
 		}
 	}
-	if glyphPixels == 0 || glyphPixels >= 140*32/2 || !bytes.Equal(c.bits[:3], bg) {
-		t.Fatalf("expected transparent text over the background, changed %d pixels in text bounds", glyphPixels)
+	if glyphPixels[0] == 0 || glyphPixels[1] == 0 || glyphPixels[0]+glyphPixels[1] >= 140*32/2 || !bytes.Equal(c.bits[8:11], bg) {
+		t.Fatalf("expected two transparent text labels over the background, changed %v pixels", glyphPixels)
 	}
-	c.fillRect(0, 0, 2, 2, 0x0000ff, 255)
+	glyph := [3]byte(c.bits[glyphOffset : glyphOffset+3])
 	var dst renderCanvas
 	if !dst.ensure(0, c.w, c.h) {
 		t.Fatal("destination DIB creation failed")
 	}
 	defer dst.destroy()
 	c.blit(dst.dc, 0, 0, c.w, c.h)
-	dst.flushGDI()
-	if !bytes.Equal(dst.bits[:3], []byte{255, 0, 0}) || !bytes.Equal(dst.bits[8:11], bg) {
+	if !c.gdiDirty {
+		t.Fatal("a GDI read of the canvas was not tracked")
+	}
+	// Reusing the source for software drawing must complete the old BitBlt
+	// first. The destination must still show the previous contents.
+	c.clear(0xffffff)
+	if !bytes.Equal(dst.bits[:3], []byte{255, 0, 0}) || !bytes.Equal(dst.bits[8:11], bg) || [3]byte(dst.bits[glyphOffset:glyphOffset+3]) != glyph {
 		t.Fatal("blit did not preserve the mixed GDI/raster result")
 	}
+	c.drawText(&fonts, "Resize", 0, 0, 144, 32, 20, 600, 0, dtSingleLine, false)
 	if !c.ensure(0, 92, 29) || c.bmp == bitmap || len(c.bits) != 92*29*4 {
 		t.Fatal("resize did not replace the DIB")
 	}
+	c.drawText(&fonts, "Destroy", 0, 0, 92, 29, 20, 600, 0, dtSingleLine, false)
 	c.destroy()
-	if c.dc != 0 || c.bmp != 0 || c.oldBmp != 0 || c.bits != nil {
+	if c.dc != 0 || c.bmp != 0 || c.oldBmp != 0 || c.bits != nil || c.gdiDirty {
 		t.Fatal("destroy retained the canvas")
 	}
 }
@@ -70,7 +96,6 @@ func TestMousePNGEdgesArePremultipliedOnce(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer gdiDelete.Call(bmp.handle)
 	raw, err := embeddedAssets.Open("assets/mice/" + name + ".png")
 	if err != nil {
 		t.Fatal(err)

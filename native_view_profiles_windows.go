@@ -16,12 +16,20 @@ func (u *nativeUI) viewProfiles() {
 	if !found {
 		current, found = u.config.Find(u.config.Active)
 	}
+	u.profileCards(current, found)
+	u.programBindings(current.ID, found && !u.busy)
+}
+
+func (u *nativeUI) profileCards(current hub.Profile, found bool) {
+	const pageSize = 5
 	profileCount := len(u.config.Profiles)
-	programCount := len(u.config.Bindings)
 
 	u.card(256, 82, 996, 322, 16)
 	u.label("我的配置", 276, 99, 130, 36, 24, 700, uiText, 0)
-	u.chip(fmt.Sprintf("%d 份配置", profileCount), 406, 107, 82, 22, uiMuted, uiSub)
+	if u.building {
+		u.text.profileCount = fmt.Sprintf("%d 份配置", profileCount)
+	}
+	u.chip(u.text.profileCount, 406, 107, 82, 22, uiMuted, uiSub)
 	const autoID = "profiles-auto"
 	const autoX, autoY, autoW, autoH = 692, 99, 222, 36
 	const switchW, switchH, switchGap = 38, 20, 10
@@ -47,30 +55,43 @@ func (u *nativeUI) viewProfiles() {
 		u.label(autoLabel, x+switchW+switchGap, autoY, textW, autoH, uiBody, 600, fg, 0)
 	}
 	// Clamp locally so a deletion or import cannot leave an empty page.
-	profilePage := u.profilePager("profiles-page", u.profilePage, profileCount, 5, 922, 101, func(page int) {
-		u.profilePage = page
-		u.layout()
-	})
-	u.button("profiles-new", "＋ 新建", "", 1049, 101, 69, 32, uiPrimary, !u.busy && profileCount < 100, func() {
-		u.newProfile(false)
-	})
-	u.button("profiles-import", "导入", "", 1125, 101, 50, 32, uiNormal, !u.busy, func() {
-		if u.collectProfileEdit() {
-			u.importConfig()
-		}
-	})
-	u.button("profiles-export", "导出", "", 1182, 101, 50, 32, uiNormal, !u.busy, func() {
-		if u.collectProfileEdit() {
-			u.exportConfig()
-		}
-	})
-	for i := profilePage * 5; i < min(profileCount, (profilePage+1)*5); i++ {
+	profilePage := u.profilePager("profiles-page-prev", "profiles-page-next", &u.profilePage, &u.text.profilePages, profileCount, pageSize, 922, 101)
+	canAdd := !u.busy && profileCount < 100
+	if u.building && canAdd {
+		u.hit("profiles-new", 1049, 101, 69, 32, func() { u.newProfile(false) })
+	}
+	if u.building && !u.busy {
+		u.hit("profiles-import", 1125, 101, 50, 32, func() {
+			if u.validEdits() {
+				u.importConfig()
+			}
+		})
+		u.hit("profiles-export", 1182, 101, 50, 32, func() {
+			if u.validEdits() {
+				u.exportConfig()
+			}
+		})
+	}
+	u.button("profiles-new", "＋ 新建", "", 1049, 101, 69, 32, uiPrimary, canAdd)
+	u.button("profiles-import", "导入", "", 1125, 101, 50, 32, uiNormal, !u.busy)
+	u.button("profiles-export", "导出", "", 1182, 101, 50, 32, uiNormal, !u.busy)
+	for i := profilePage * pageSize; i < min(profileCount, (profilePage+1)*pageSize); i++ {
 		p := &u.config.Profiles[i]
 		id := p.ID
-		key := "profile-card:" + id
-		x, y := 279+(i%5)*192, 142
+		j := i % pageSize
+		text := &u.text.profiles[j]
+		if u.building {
+			bound := 0
+			for _, b := range u.config.Bindings {
+				if b.ProfileID == id {
+					bound++
+				}
+			}
+			*text = uiProfileText{"profile-card:" + id, fmt.Sprintf("%d 个程序", bound)}
+		}
+		x, y := 279+j*192, 142
 		selected := id == current.ID
-		fill, border := u.surface(key, selected, !u.busy)
+		fill, border := u.surface(text.id, selected, !u.busy)
 		u.round(x, y, 182, 138, 12, fill, border)
 		u.icon("grip", x+12, y+12, 16, uiDim)
 		if id == u.config.Active {
@@ -79,89 +100,100 @@ func (u *nativeUI) viewProfiles() {
 		if selected {
 			u.chip("编辑中", x+110, y+10, 60, 22, uiAccentHover, 0x233E68)
 		}
-		u.label(p.Name, x+13, y+43, 156, 38, 19, 650, uiText, 1)
-		bound := 0
-		for _, b := range u.config.Bindings {
-			if b.ProfileID == id {
-				bound++
-			}
-		}
-		u.label(fmt.Sprintf("%d 个程序", bound), x+13, y+89, 156, 22, 12, 500, uiMuted, 1)
-		u.label("拖动以绑定", x+13, y+112, 156, 17, 11, 400, uiDim, 1)
+		u.label(p.Name, x+13, y+43, 156, 38, 19, 650, uiText, dtCenter)
+		u.label(text.bound, x+13, y+89, 156, 22, 12, 500, uiMuted, dtCenter)
+		u.label("拖动以绑定", x+13, y+112, 156, 17, 11, 400, uiDim, dtCenter)
 		if u.building && !u.busy {
-			if hit := u.hit(key, x, y, 182, 138, func() {
-				if id != u.editingProfile && u.collectProfileEdit() {
+			u.hit(text.id, x, y, 182, 138, func() {
+				if !u.busy && id != u.editingProfile && u.validEdits() {
 					u.editingProfile = id
 					u.layout()
 				}
-			}); hit != nil {
-				hit.profile = id
-			}
+			}).profile = id
 		}
 	}
 
 	u.label("配置名称", 276, 302, 64, 44, 12, 500, uiMuted, 0)
 	u.input("name", current.Name, 345, 302, 338, 44, found)
+	u.profileActions(current.ID, found, profileCount)
+}
+
+func (u *nativeUI) profileActions(id string, found bool, profileCount int) {
+	edit := found && u.selectedDevice() != nil
 	mutable := found && !u.busy
-	nonDefault := current.ID != u.config.Active
-	u.button("profiles-edit", "编辑参数", "arrow-up-right", 695, 302, 130, 44, uiNormal, found && u.selectedDevice() != nil, func() {
-		u.navigate("performance")
-	})
-	u.button("profiles-default", "设为默认", "check", 833, 302, 106, 44, uiNormal, mutable && nonDefault, func() {
-		u.commitProfileEdit(func() { u.config.Active = current.ID })
-	})
-	u.button("profiles-copy", "复制", "copy", 947, 302, 80, 44, uiNormal, mutable && profileCount < 100, func() {
-		u.newProfile(true)
-	})
-	u.button("profiles-delete", "删除", "trash", 1035, 302, 80, 44, uiDanger, mutable && nonDefault, func() {
-		if !u.collectProfileEdit() {
-			return
+	canCopy, nonDefault := mutable && profileCount < 100, mutable && id != u.config.Active
+	if u.building {
+		if edit {
+			u.hit("profiles-edit", 695, 302, 130, 44, func() { u.navigate("performance") })
 		}
-		if err := u.config.RemoveProfile(current.ID); err != nil {
-			u.fail(err)
-			return
+		if nonDefault {
+			u.hit("profiles-default", 833, 302, 106, 44, func() {
+				u.commitProfileEdit(func() { u.config.Active = id })
+			})
+			u.hit("profiles-delete", 1035, 302, 80, 44, func() { u.deleteProfile(id) })
 		}
-		u.editingProfile = u.config.Active
-		u.saveCollected()
-	})
-	u.button("profiles-save", "保存", "check", 1123, 302, 109, 44, uiPrimary, mutable, u.save)
+		if canCopy {
+			u.hit("profiles-copy", 947, 302, 80, 44, func() { u.newProfile(true) })
+		}
+		if mutable {
+			u.hit("profiles-save", 1123, 302, 109, 44, u.save)
+		}
+	}
+	u.button("profiles-edit", "编辑参数", "arrow-up-right", 695, 302, 130, 44, uiNormal, edit)
+	u.button("profiles-default", "设为默认", "check", 833, 302, 106, 44, uiNormal, nonDefault)
+	u.button("profiles-copy", "复制", "copy", 947, 302, 80, 44, uiNormal, canCopy)
+	u.button("profiles-delete", "删除", "trash", 1035, 302, 80, 44, uiDanger, nonDefault)
+	u.button("profiles-save", "保存", "check", 1123, 302, 109, 44, uiPrimary, mutable)
+}
+
+func (u *nativeUI) programBindings(profileID string, mutable bool) {
+	const pageSize = 8
+	programCount := len(u.config.Bindings)
 
 	u.card(256, 422, 996, 354, 16)
 	u.label("游戏与应用程序", 276, 440, 174, 32, 21, 700, uiText, 0)
-	u.chip(fmt.Sprintf("%d 个程序", programCount), 452, 445, 82, 22, uiMuted, uiSub)
-	programPage := u.profilePager("programs-page", u.programPage, programCount, 8, 996, 440, func(page int) {
-		u.programPage = page
-		u.layout()
-	})
+	if u.building {
+		u.text.programCount = fmt.Sprintf("%d 个程序", programCount)
+	}
+	u.chip(u.text.programCount, 452, 445, 82, 22, uiMuted, uiSub)
+	programPage := u.profilePager("programs-page-prev", "programs-page-next", &u.programPage, &u.text.programPages, programCount, pageSize, 996, 440)
 	captureLabel := "5 秒后捕获并绑定"
 	if u.state.CaptureUntil > 0 {
 		captureLabel = "取消捕获"
 		u.chip("正在等待捕获前台程序…", 553, 445, 185, 22, uiAmber, uiAmberBG)
 	}
-	u.button("programs-capture", captureLabel, "target", 822, 440, 166, 34, uiNormal, mutable, func() {
-		u.captureProgram(current.ID)
-	})
-	u.button("programs-add", "添加程序", "plus", 1120, 440, 112, 34, uiPrimary, !u.busy, u.addProgram)
+	if u.building && mutable {
+		u.hit("programs-capture", 822, 440, 166, 34, func() { u.captureProgram(profileID) })
+	}
+	if u.building && !u.busy {
+		u.hit("programs-add", 1120, 440, 112, 34, u.addProgram)
+	}
+	u.button("programs-capture", captureLabel, "target", 822, 440, 166, 34, uiNormal, mutable)
+	u.button("programs-add", "添加程序", "plus", 1120, 440, 112, 34, uiPrimary, !u.busy)
 	u.label("点击程序绑定到当前配置，或将配置卡片拖到程序上", 276, 478, 830, 22, 12, 500, uiMuted, 0)
 	if programCount == 0 {
 		u.round(276, 510, 956, 224, 12, uiSub, uiBorder)
-		u.label("尚未添加程序", 276, 586, 956, 30, 17, 600, uiText, 1)
-		u.label("选择 .exe 文件，或捕获前台程序", 276, 622, 956, 26, 13, 500, uiMuted, 1)
+		u.label("尚未添加程序", 276, 586, 956, 30, 17, 600, uiText, dtCenter)
+		u.label("选择 .exe 文件，或捕获前台程序", 276, 622, 956, 26, 13, 500, uiMuted, dtCenter)
 	}
-	for i := programPage * 8; i < min(programCount, (programPage+1)*8); i++ {
+	for i := programPage * pageSize; i < min(programCount, (programPage+1)*pageSize); i++ {
 		b := u.config.Bindings[i]
-		j := i % 8
+		j := i % pageSize
 		x, y := 280+(j%4)*240, 514+(j/4)*116
-		key := "program-card:" + b.Process + ":" + b.Brand
+		text := &u.text.programs[j]
+		if u.building {
+			key := "program-card:" + b.Process + ":" + b.Brand
+			initial, _ := utf8.DecodeRuneInString(b.Process)
+			*text = uiProgramText{key, "delete:" + key, string(initial)}
+		}
 		target := u.dragging && u.dropProcess == b.Process
-		fill, border := u.surface(key, target, mutable)
+		fill, border := u.surface(text.id, target, mutable)
 		u.round(x, y, 228, 104, 12, fill, border)
 		if target {
 			u.stroke(x, y, 228, 104, 12, 2, uiAccent)
 		}
-		initial, _ := utf8.DecodeRuneInString(b.Process)
 		u.round(x+12, y+15, 36, 36, 9, uiSelectedBG, 0)
-		u.label(string(initial), x+12, y+15, 36, 36, 18, 700, uiAccentHover, 1)
+		u.label(text.initial, x+12, y+15, 36, 36, 18, 700, uiAccentHover, dtCenter)
 		u.label(b.Process, x+57, y+13, 128, 39, 15, 650, uiText, 0)
 		switch {
 		case target:
@@ -174,26 +206,19 @@ func (u *nativeUI) viewProfiles() {
 			}
 		}
 		if u.building && mutable {
-			if hit := u.hit(key, x, y, 228, 104, func() {
-				u.bindProgram(b.Process, current.ID)
-			}); hit != nil {
-				hit.process = b.Process
-			}
-		}
-		// The overlapping delete control is registered last for hit precedence.
-		deleteID := "delete:" + key
-		if u.building && mutable {
-			u.hit(deleteID, x+188, y+9, 30, 29, func() {
+			u.hit(text.id, x, y, 228, 104, func() { u.bindProgram(b.Process, profileID) }).process = b.Process
+			// The overlapping delete control is registered last for hit precedence.
+			u.hit(text.deleteID, x+188, y+9, 30, 29, func() {
 				u.commitProfileEdit(func() {
 					u.config.Bindings = slices.DeleteFunc(u.config.Bindings, func(binding hub.Binding) bool { return binding.Process == b.Process })
 				})
 			})
 		}
 		fg := uiDim
-		if mutable && u.hot(deleteID) {
+		if mutable && u.hot(text.deleteID) {
 			u.round(x+188, y+9, 30, 29, 8, uiRedBG, 0)
 			fg = 0xF87171
-			if u.down(deleteID) {
+			if u.down(text.deleteID) {
 				fg = uiRed
 			}
 		}
@@ -201,28 +226,38 @@ func (u *nativeUI) viewProfiles() {
 	}
 }
 
-func (u *nativeUI) profilePager(id string, page, count, size, x, y int, show func(int)) int {
+func (u *nativeUI) profilePager(prevID, nextID string, target *int, label *string, count, size, x, y int) int {
 	last := max(0, (count-1)/size)
-	page = min(max(0, page), last)
-	u.button(id+"-prev", "", "chevron-left", x, y, 32, 32, uiNormal, page > 0, func() { show(page - 1) })
-	u.mono(fmt.Sprintf("%d / %d", page+1, last+1), x+34, y, 52, 32, 12, 500, uiMuted, 1)
-	u.button(id+"-next", "", "chevron-right", x+88, y, 32, 32, uiNormal, page < last, func() { show(page + 1) })
+	page := min(max(0, *target), last)
+	if u.building {
+		*label = fmt.Sprintf("%d / %d", page+1, last+1)
+		if page > 0 {
+			u.hit(prevID, x, y, 32, 32, func() { *target = page - 1; u.layout() })
+		}
+		if page < last {
+			u.hit(nextID, x+88, y, 32, 32, func() { *target = page + 1; u.layout() })
+		}
+	}
+	u.button(prevID, "", "chevron-left", x, y, 32, 32, uiNormal, page > 0)
+	u.mono(*label, x+34, y, 52, 32, 12, 500, uiMuted, dtCenter)
+	u.button(nextID, "", "chevron-right", x+88, y, 32, 32, uiNormal, page < last)
 	return page
 }
 
-func (u *nativeUI) collectProfileEdit() bool {
-	if u.busy {
-		return false
+func (u *nativeUI) deleteProfile(id string) {
+	if u.busy || !u.validEdits() {
+		return
 	}
-	if err := u.collect(); err != nil {
+	if err := u.config.RemoveProfile(id); err != nil {
 		u.fail(err)
-		return false
+		return
 	}
-	return true
+	u.editingProfile = u.config.Active
+	u.saveCollected()
 }
 
 func (u *nativeUI) commitProfileEdit(fn func()) {
-	if u.collectProfileEdit() {
+	if !u.busy && u.validEdits() {
 		fn()
 		u.saveCollected()
 	}
@@ -239,7 +274,7 @@ func (u *nativeUI) captureProgram(id string) {
 		u.layout()
 		return
 	}
-	if !u.collectProfileEdit() {
+	if !u.validEdits() {
 		return
 	}
 	c := hub.Clone(u.config)
@@ -255,16 +290,12 @@ func (u *nativeUI) viewSettings() {
 	u.card(256, 82, 416, 256, 16)
 	u.label("导入原有配置", 276, 102, 376, 36, 23, 700, uiText, 0)
 	u.label("读取前身工具的 .conf 文件，不修改源文件", 276, 144, 376, 24, 13, 500, uiMuted, 0)
-	u.button("settings-import-lamzu", "导入 LAMZU", "download", 276, 187, 376, 49, uiNormal, !u.busy, func() {
-		if !u.busy {
-			u.importLegacy("lamzu")
-		}
-	})
-	u.button("settings-import-vaxee", "导入 VAXEE", "download", 276, 250, 376, 49, uiNormal, !u.busy, func() {
-		if !u.busy {
-			u.importLegacy("vaxee")
-		}
-	})
+	if u.building && !u.busy {
+		u.hit("settings-import-lamzu", 276, 187, 376, 49, func() { u.importLegacy("lamzu") })
+		u.hit("settings-import-vaxee", 276, 250, 376, 49, func() { u.importLegacy("vaxee") })
+	}
+	u.button("settings-import-lamzu", "导入 LAMZU", "download", 276, 187, 376, 49, uiNormal, !u.busy)
+	u.button("settings-import-vaxee", "导入 VAXEE", "download", 276, 250, 376, 49, uiNormal, !u.busy)
 	u.icon("chevron-right", 620, 203, 17, uiMuted)
 	u.icon("chevron-right", 620, 266, 17, uiMuted)
 
@@ -288,7 +319,7 @@ func (u *nativeUI) viewSettings() {
 	u.label("最近 10 条事件", 712, 144, 520, 24, 13, 500, uiMuted, 0)
 	count := min(10, len(u.state.Events))
 	if count == 0 {
-		u.label("暂无活动记录", 712, 434, 520, 50, 15, 500, uiDim, 1)
+		u.label("暂无活动记录", 712, 434, 520, 50, 15, 500, uiDim, dtCenter)
 		return
 	}
 	if count > 1 {
@@ -307,7 +338,7 @@ func (u *nativeUI) viewSettings() {
 		}
 		u.dot(723, y+14, 4, color)
 		u.round(742, y+1, 78, 26, 7, uiSub, 0)
-		u.mono(event.Time, 747, y+1, 68, 26, 11, 500, uiMuted, 1)
+		u.mono(event.Time, 747, y+1, 68, 26, 11, 500, uiMuted, dtCenter)
 		u.label(event.Message, 834, y, 398, 28, 14, 500, uiText, 0)
 	}
 }

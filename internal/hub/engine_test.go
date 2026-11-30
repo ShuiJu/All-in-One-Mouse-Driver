@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"sync"
 	"testing"
 	"time"
@@ -57,20 +58,107 @@ func TestEventLoopCachesDevicesAndSleeps(t *testing.T) {
 	}
 }
 
+func TestRunPublishesSnapshotsWithoutWaitingForHardware(t *testing.T) {
+	e, hw, fg, _ := setup(t)
+	// Drain the setup Update wake; Run performs the first step itself.
+	select {
+	case <-e.wake:
+	default:
+	}
+	initial := e.Snapshot()
+	discoverStarted, releaseDiscover := make(chan struct{}), make(chan struct{})
+	applyStarted, releaseApply := make(chan struct{}), make(chan struct{})
+	finishDiscover := sync.OnceFunc(func() { close(releaseDiscover) })
+	finishApply := sync.OnceFunc(func() { close(releaseApply) })
+	hw.beforeDiscover = sync.OnceFunc(func() {
+		close(discoverStarted)
+		<-releaseDiscover
+	})
+	blockApply := sync.OnceFunc(func() {
+		close(applyStarted)
+		<-releaseApply
+	})
+	hw.beforeApply = func(d Device, p Parameters) {
+		if d.ID == "l1" && p.Mode == "20000fps" {
+			blockApply()
+		}
+	}
+	notified := make(chan State, 2)
+	e.SetNotify(func() { notified <- e.Snapshot() })
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { e.Run(ctx); close(done) }()
+	defer func() {
+		cancel()
+		finishDiscover()
+		finishApply()
+		<-done
+	}()
+	snapshot := func() State {
+		result := make(chan State, 1)
+		go func() { result <- e.Snapshot() }()
+		return awaitEngineTestValue(t, result, "snapshot during hardware I/O")
+	}
+
+	awaitEngineTestValue(t, discoverStarted, "startup Discover")
+	if got := snapshot(); !reflect.DeepEqual(got, initial) {
+		t.Fatalf("Discover exposed uncommitted state: %+v", got)
+	}
+	finishDiscover()
+	first := awaitEngineTestValue(t, notified, "startup notification")
+	if first.Foreground != "notepad.exe" || len(first.Devices) != 3 || first.Devices[0].Applied == nil || first.Devices[0].Applied.Mode != "office" {
+		t.Fatalf("startup notification preceded publication: %+v", first)
+	}
+
+	*fg = "cs2.exe"
+	e.Wake()
+	awaitEngineTestValue(t, applyStarted, "foreground-triggered Apply")
+	// Consume the previously posted refresh while the next step holds the
+	// engine's write lock. It must still be able to render the committed state.
+	if got := snapshot(); !reflect.DeepEqual(got, first) {
+		t.Fatalf("Apply exposed uncommitted state: %+v", got)
+	}
+	finishApply()
+	second := awaitEngineTestValue(t, notified, "foreground switch notification")
+	if second.Foreground != "cs2.exe" || len(second.Devices) != 3 || second.Devices[0].Applied == nil || second.Devices[0].Applied.Mode != "20000fps" {
+		t.Fatalf("foreground notification preceded publication: %+v", second)
+	}
+}
+
+func awaitEngineTestValue[T any](t *testing.T, ch <-chan T, what string) T {
+	t.Helper()
+	select {
+	case value := <-ch:
+		return value
+	case <-time.After(2 * time.Second):
+		t.Fatalf("timed out waiting for %s", what)
+		var zero T
+		return zero
+	}
+}
+
 type fakeHardware struct {
-	devices     []Device
-	writes      []string
-	values      []Parameters
-	fail        bool
-	discoverErr error
-	batteries   int
+	devices        []Device
+	writes         []string
+	values         []Parameters
+	fail           bool
+	discoverErr    error
+	batteries      int
+	beforeDiscover func()
+	beforeApply    func(Device, Parameters)
 }
 
 func (f *fakeHardware) Discover() ([]Device, error) {
+	if f.beforeDiscover != nil {
+		f.beforeDiscover()
+	}
 	return append([]Device{}, f.devices...), f.discoverErr
 }
 
 func (f *fakeHardware) Apply(d Device, p Parameters) error {
+	if f.beforeApply != nil {
+		f.beforeApply(d, p)
+	}
 	f.writes = append(f.writes, d.ID)
 	f.values = append(f.values, p)
 	if f.fail {
@@ -249,11 +337,21 @@ func TestManualOnlySelectedDeviceAndPause(t *testing.T) {
 	if len(hw.writes) != before+1 || hw.writes[before] != "v2" {
 		t.Fatal("wrong manual device")
 	}
+	if d := e.Snapshot().Devices[2]; d.Applied == nil || d.Profile != "game" || d.Status != "手动应用成功" {
+		t.Fatalf("manual success not published: %+v", d)
+	}
 	if e.ApplyManual("missing", "game") == nil {
 		t.Fatal("accepted disconnected device")
 	}
 	if e.ApplyManual("v2", "invalid") == nil {
 		t.Fatal("accepted invalid scene")
+	}
+	hw.fail = true
+	if err := e.ApplyManual("v2", "game"); err == nil {
+		t.Fatal("expected firmware error")
+	}
+	if d := e.Snapshot().Devices[2]; d.Applied != nil || d.Status != "应用失败：device asleep" {
+		t.Fatalf("manual failure not published: %+v", d)
 	}
 }
 func TestBatteryCaching(t *testing.T) {
@@ -278,10 +376,32 @@ func TestForegroundEventDoesNotPollBattery(t *testing.T) {
 }
 func TestSnapshotAndUpdateIsolation(t *testing.T) {
 	e, _, _, _ := setup(t)
+	e.Tick()
 	c := e.Snapshot().Config
-	c.Bindings[0].Process = "other.exe"
-	if e.Snapshot().Config.Bindings[0].Process != "cs2.exe" {
-		t.Fatal("snapshot shared storage")
+	c.DeviceNames["l1"] = "my mouse"
+	if err := e.Update(c); err != nil {
+		t.Fatal(err)
+	}
+	c.DeviceNames["l1"] = "edited after Update"
+	first := e.Snapshot()
+	if first.Config.DeviceNames["l1"] != "my mouse" || first.Events[0].Message != "配置已保存" {
+		t.Fatalf("Update did not publish an owned config and save event: %+v", first)
+	}
+	first.Config.Bindings[0].Process = "other.exe"
+	first.Config.Profiles[0].Settings["lamzu"].Poll = 4000
+	first.Config.DeviceNames["l1"] = "edited snapshot"
+	first.Devices[0].Name = "edited snapshot"
+	*first.Devices[0].Battery = 1
+	first.Devices[0].Applied.Poll = 8000
+	first.Conflicts["lamzu"] = true
+	first.Events[0].Message = "edited snapshot"
+	second := e.Snapshot()
+	if second.Config.Bindings[0].Process != "cs2.exe" || second.Config.Profiles[0].Settings["lamzu"].Poll != 1000 || second.Config.DeviceNames["l1"] != "my mouse" {
+		t.Fatalf("snapshot shared config storage: %+v", second.Config)
+	}
+	d := second.Devices[0]
+	if d.Name != "INCA" || *d.Battery != 75 || d.Applied.Poll != 1000 || second.Conflicts["lamzu"] || second.Events[0].Message != "配置已保存" {
+		t.Fatalf("snapshot shared device, conflict or event storage: %+v", second)
 	}
 	var wg sync.WaitGroup
 	for i := 0; i < 5; i++ {
@@ -304,14 +424,22 @@ func TestCaptureAndCancel(t *testing.T) {
 	if err := e.Capture("game"); err != nil {
 		t.Fatal(err)
 	}
+	if e.Snapshot().CaptureUntil == 0 {
+		t.Fatal("capture deadline not published")
+	}
 	e.state.CaptureUntil = time.Now().Add(-time.Second).UnixMilli()
 	e.Tick()
 	p := e.Snapshot().Config.Bindings
 	if len(p) != 2 || p[1].Process != "test.exe" {
 		t.Fatal(p)
 	}
-	e.Capture("game")
+	if err := e.Capture("game"); err != nil {
+		t.Fatal(err)
+	}
 	e.CancelCapture()
+	if e.Snapshot().CaptureUntil != 0 {
+		t.Fatal("capture cancellation not published")
+	}
 	e.Tick()
 	if len(e.Snapshot().Config.Bindings) != 2 {
 		t.Fatal("cancelled capture added process")

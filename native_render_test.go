@@ -30,6 +30,8 @@ func TestScalePremulBGRA(t *testing.T) {
 			grayBGRA(0, 20, 160, 180, 40, 60, 200, 220), grayBGRA(30, 190)},
 		{"round only after both axes", 2, 2, 1, 1, grayBGRA(0, 1, 0, 0), grayBGRA(0)},
 		{"fractional area", 3, 1, 2, 1, grayBGRA(0, 120, 240), grayBGRA(40, 200)},
+		{"round fractional intermediates at clamped edges", 2, 2, 3, 1,
+			grayBGRA(0, 0, 1, 1), grayBGRA(1, 1, 1)},
 		{"bilinear and edge clamp", 2, 2, 4, 4,
 			grayBGRA(0, 80, 160, 240), grayBGRA(0, 20, 60, 80, 40, 60, 100, 120, 120, 140, 180, 200, 160, 180, 220, 240)},
 		{"shrink x expand y", 3, 2, 2, 4,
@@ -54,6 +56,27 @@ func TestScalePremulBGRA(t *testing.T) {
 				t.Error("scaler modified its source")
 			}
 		})
+	}
+}
+
+func TestScalePremulBGRAAcrossHorizontalStrips(t *testing.T) {
+	// Height is filtered first. The 130-pixel horizontal pass crosses two
+	// strip boundaries, including one between interpolated samples.
+	const dw, dh = 130, 3
+	src := []byte{0, 0, 0, 0, 20, 48, 90, 120, 12, 60, 70, 100, 42, 24, 80, 130}
+	got := scalePremulBGRA(src, 2, 2, dw, dh)
+	for y := range dh {
+		for x := range dw {
+			wx := max(0, min(65, x-32))
+			for k := range 4 {
+				left := (2-y)*int(src[k]) + y*int(src[8+k])
+				right := (2-y)*int(src[4+k]) + y*int(src[12+k])
+				want := byte((left*(65-wx) + right*wx + 65) / 130)
+				if v := got[(y*dw+x)*4+k]; v != want {
+					t.Fatalf("pixel (%d,%d) channel %d = %d, want %d", x, y, k, v, want)
+				}
+			}
+		}
 	}
 }
 
@@ -561,7 +584,7 @@ func TestCanvasBatteryIconStates(t *testing.T) {
 var renderIconNames = [...]string{
 	"home", "perf", "tune", "profiles", "info", "settings",
 	"chevron-left", "chevron-right", "chevron-down", "plus", "close", "check",
-	"copy", "trash", "arrow-up-right", "grip", "power", "mouse", "upload", "download", "target",
+	"copy", "trash", "arrow-up-right", "grip", "power", "mouse", "download", "target",
 }
 
 func TestCanvasVectorIcons(t *testing.T) {
@@ -629,7 +652,6 @@ func TestCanvasVectorIcons(t *testing.T) {
 		{"chevron-down", 12, 16, 12, 8},
 		{"plus", 12, 6, 6, 6},
 		{"close", 6, 6, 12, 6},
-		{"upload", 8, 8, 8, 11},
 		{"download", 8, 11, 8, 8},
 	} {
 		t.Run(tt.name+" orientation", func(t *testing.T) {

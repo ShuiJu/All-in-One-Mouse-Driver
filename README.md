@@ -83,7 +83,7 @@ PARO 从自己的原厂固件独立适配。两种型号的顺滑与稳定模式
 
 ### 下载运行
 
-1. 打开 [最新发布](https://github.com/ShuiJu/All-in-One-Mouse-Driver/releases/latest)，下载 Windows x64 可执行文件，当前附件为 `MouseHub.V0.2.0.exe`。
+1. 打开 [最新发布](https://github.com/ShuiJu/All-in-One-Mouse-Driver/releases/latest)，下载 Windows x64 可执行文件，当前附件为 `MouseHub.V0.2.1.exe`。
 2. 将程序放在有写入权限的独立目录中，双击运行；无需安装 Go，也无需安装常驻服务。
 3. 程序会在同目录创建 `data/`。升级时退出旧实例、替换可执行文件并保留 `data/`，即可继续使用已有配置。
 

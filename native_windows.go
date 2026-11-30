@@ -21,9 +21,87 @@ var gdiSetBkColor = gdi.NewProc("SetBkColor")
 var gdiSetBrushColor = gdi.NewProc("SetDCBrushColor")
 var nativeCurrent *nativeUI
 
-const appUpdate = 0x8002
-const appLayout = 0x8003
-const appQAView = 0x8006
+const (
+	wmDestroy         = 0x0002
+	wmSize            = 0x0005
+	wmSetText         = 0x000C
+	wmPaint           = 0x000F
+	wmClose           = 0x0010
+	wmEraseBackground = 0x0014
+	wmActivateApp     = 0x001C
+	wmCancelMode      = 0x001F
+	wmSetCursor       = 0x0020
+	wmSetFont         = 0x0030
+	wmSetIcon         = 0x0080
+	wmKeyDown         = 0x0100
+	wmCommand         = 0x0111
+	wmCtlColorEdit    = 0x0133
+	wmCtlColorStatic  = 0x0138
+	wmMouseMove       = 0x0200
+	wmLButtonDown     = 0x0201
+	wmLButtonUp       = 0x0202
+	wmLButtonDblClk   = 0x0203
+	wmRButtonUp       = 0x0205
+	wmMouseWheel      = 0x020A
+	wmCaptureChanged  = 0x0215
+	wmDeviceChange    = 0x0219
+	wmMouseLeave      = 0x02A3
+	wmDPIChanged      = 0x02E0
+
+	wmApp       = 0x8000
+	appTray     = wmApp + 1
+	appUpdate   = wmApp + 2
+	appLayout   = wmApp + 3
+	appShow     = wmApp + 4
+	appQAView   = wmApp + 6
+	appQASelect = wmApp + 7
+
+	wsClipChildren = 0x02000000
+	wsCaption      = 0x00C00000
+	wsSysMenu      = 0x00080000
+	wsMinimizeBox  = 0x00020000
+	wsChild        = 0x40000000
+	wsTabStop      = 0x00010000
+	swpNoZOrder    = 0x0004
+	swpNoActivate  = 0x0010
+
+	swHide                = 0
+	swShowNoActivate      = 8
+	swRestore             = 9
+	sizeMinimized         = 1
+	htClient              = 1
+	dcBrush               = 18
+	nifMessage            = 1
+	nifIcon               = 2
+	nifTip                = 4
+	nimAdd                = 0
+	nimDelete             = 2
+	dbtDeviceArrival      = 0x8000
+	dbtRemoveComplete     = 0x8004
+	dbtDevInterface       = 5
+	vkTab                 = 9
+	tpmRightButton        = 0x0002
+	tpmReturnCmd          = 0x0100
+	mbYesNo               = 0x0004
+	mbIconQuestion        = 0x0020
+	idYes                 = 6
+	eventSystemForeground = 0x0003
+	wineventOutOfContext  = 0x0000
+	idcArrow              = 32512
+	idcHand               = 32649
+	idiApplication        = 32512
+	iconSmall             = 0
+	iconBig               = 1
+	smCXScreen            = 0
+	smCYScreen            = 1
+	defaultDPI            = 96
+)
+
+const (
+	qaNoPopup = iota
+	qaLODPopup
+	qaProfilePopup
+)
 
 var winSystemDPI = user32.NewProc("GetDpiForSystem")
 var winDefWindow = user32.NewProc("DefWindowProcW")
@@ -54,43 +132,67 @@ type paintStruct struct {
 	Restore, IncUpdate int32
 	Reserved           [32]byte
 }
-type drawItem struct {
-	Type, ID, ItemID, Action, State uint32
-	Window, DC                      uintptr
-	Area                            rect
-	Data                            uintptr
+type uiWindow struct {
+	hwnd, instance          uintptr
+	callback                uintptr
+	hook, hookCallback      uintptr
+	deviceNotify            uintptr
+	arrowCursor, handCursor uintptr
+	tray                    notifyIcon
+	taskbarMessage          uint32
+	windowProfile           string
+	visible                 bool
+	width, height           int
+	canvas                  renderCanvas
+	fonts                   fontCache
+	closeOnce               sync.Once
 }
+
+type uiInteraction struct {
+	hits, popupHits          []uiHit
+	dropdowns                []uiDropdown
+	edits                    [uiEditCount]uiEdit
+	editSpecs                []uiEditSpec
+	building, syncingEdits   bool
+	focusEdit                string
+	hoverID, pressID         string
+	menuID                   string
+	menuScroll, wheelDelta   int
+	pointer, dragStart       point
+	pointerInside, dragging  bool
+	dragProfile, dropProcess string
+}
+
+type uiAsync struct {
+	engine                               *hub.Engine
+	results                              chan uiWorkResult
+	busy                                 bool
+	recoveryInput, recoveryInputNotified bool
+}
+
 type nativeUI struct {
-	editingProfile                                                        string
-	profilePage, programPage, devicePage                                  int
-	hwnd, instance, callback, hook, hookCallback, deviceNotify            uintptr
-	arrowCursor, handCursor                                               uintptr
-	engine                                                                *hub.Engine
-	state                                                                 hub.State
-	config                                                                hub.Config
-	data, view, brand, selected, note, windowProfile                      string
-	dirty, busy, visible, noteError, recoveryInput, recoveryInputNotified bool
-	width, height                                                         int
-	canvas                                                                renderCanvas
-	fonts                                                                 fontCache
-	hits, popupHits                                                       []uiHit
-	dropdowns                                                             []uiDropdown
-	edits                                                                 [uiEditCount]uiEdit
-	editSpecs                                                             []uiEditSpec
-	building, syncingEdits                                                bool
-	focusEdit, hoverID, pressID, menuID                                   string
-	menuScroll, wheelDelta                                                int
-	pointer, dragStart                                                    point
-	pointerInside, dragging                                               bool
-	dragProfile, dropProcess                                              string
-	tray                                                                  notifyIcon
-	taskbarMessage                                                        uint32
-	results                                                               chan uiWorkResult
-	closeOnce                                                             sync.Once
+	uiWindow
+	uiInteraction
+	uiAsync
+
+	state                                hub.State
+	config                               hub.Config
+	data, view                           string
+	brand, selected                      string
+	editingProfile                       string
+	profilePage, programPage, devicePage int
+	dirty                                bool
+	note                                 string
+	noteError                            bool
+	text                                 uiSceneText
 }
 
 func newNativeUI(e *hub.Engine, data string) (*nativeUI, error) {
-	u := &nativeUI{engine: e, data: data, view: "home", brand: "lamzu", width: uiWidth, height: uiHeight, results: make(chan uiWorkResult, 1)}
+	u := &nativeUI{
+		uiWindow: uiWindow{width: uiWidth, height: uiHeight},
+		uiAsync:  uiAsync{engine: e, results: make(chan uiWorkResult, 1)},
+		data:     data, view: "home", brand: "lamzu",
+	}
 	u.state = e.Snapshot()
 	u.config = hub.Clone(u.state.Config)
 	u.editingProfile = u.config.Active
@@ -100,16 +202,17 @@ func newNativeUI(e *hub.Engine, data string) (*nativeUI, error) {
 	u.instance, _, _ = kernel32.NewProc("GetModuleHandleW").Call(0)
 	u.callback = syscall.NewCallback(nativeWndProc)
 	loadCursor := user32.NewProc("LoadCursorW")
-	u.arrowCursor, _, _ = loadCursor.Call(0, 32512)
-	u.handCursor, _, _ = loadCursor.Call(0, 32649)
+	u.arrowCursor, _, _ = loadCursor.Call(0, idcArrow)
+	u.handCursor, _, _ = loadCursor.Call(0, idcHand)
 	wc := winClass{Proc: u.callback, Instance: u.instance, Cursor: u.arrowCursor, Name: utf(windowClassName())}
 	wc.Size = uint32(unsafe.Sizeof(wc))
 	wc.Icon = logoIcon
 	if wc.Icon == 0 {
-		wc.Icon, _, _ = user32.NewProc("LoadIconW").Call(0, 32512)
+		wc.Icon, _, _ = user32.NewProc("LoadIconW").Call(0, idiApplication)
 	}
 	r, _, err := user32.NewProc("RegisterClassExW").Call(uintptr(unsafe.Pointer(&wc)))
 	if r == 0 {
+		nativeCurrent = nil
 		releaseEmbeddedAssets()
 		return nil, fmt.Errorf("register window: %v", err)
 	}
@@ -122,15 +225,15 @@ func newNativeUI(e *hub.Engine, data string) (*nativeUI, error) {
 			u.cleanup()
 		}
 	}()
-	screenW, _, _ := user32.NewProc("GetSystemMetrics").Call(0)
-	screenH, _, _ := user32.NewProc("GetSystemMetrics").Call(1)
-	dpi := 96
+	screenW, _, _ := user32.NewProc("GetSystemMetrics").Call(smCXScreen)
+	screenH, _, _ := user32.NewProc("GetSystemMetrics").Call(smCYScreen)
+	dpi := defaultDPI
 	if winSystemDPI.Find() == nil {
 		if v, _, _ := winSystemDPI.Call(); v != 0 {
 			dpi = int(v)
 		}
 	}
-	scale := min(1.25, max(1.0, float64(dpi)/96.0))
+	scale := min(1.25, max(1.0, float64(dpi)/defaultDPI))
 	width, height := int(1280*scale), int(820*scale)
 	if screenW > 80 {
 		width = min(int(screenW)-80, width)
@@ -140,21 +243,22 @@ func newNativeUI(e *hub.Engine, data string) (*nativeUI, error) {
 	}
 	// Fixed-size window: caption, system menu and minimize only; no sizing frame
 	// or maximize box. WS_CLIPCHILDREN protects child controls during paint.
-	u.hwnd, _, err = winCreate.Call(0, uintptr(unsafe.Pointer(wc.Name)), uintptr(unsafe.Pointer(utf(windowTitle()))), 0x02CA0000, uintptr(max(0, (int(screenW)-width)/2)), uintptr(max(0, (int(screenH)-height)/2)), uintptr(width), uintptr(height), 0, 0, u.instance, 0)
+	const style = wsClipChildren | wsCaption | wsSysMenu | wsMinimizeBox
+	u.hwnd, _, err = winCreate.Call(0, uintptr(unsafe.Pointer(wc.Name)), uintptr(unsafe.Pointer(utf(windowTitle()))), style, uintptr(max(0, (int(screenW)-width)/2)), uintptr(max(0, (int(screenH)-height)/2)), uintptr(width), uintptr(height), 0, 0, u.instance, 0)
 	if u.hwnd == 0 {
 		return nil, fmt.Errorf("create window: %v", err)
 	}
 	u.updateWindowTitle(u.state)
 	if logoIcon != 0 {
-		winSend.Call(u.hwnd, 0x0080, 0, logoIcon) // WM_SETICON ICON_SMALL
-		winSend.Call(u.hwnd, 0x0080, 1, logoIcon) // WM_SETICON ICON_BIG
+		winSend.Call(u.hwnd, wmSetIcon, iconSmall, logoIcon)
+		winSend.Call(u.hwnd, wmSetIcon, iconBig, logoIcon)
 	}
 	var area rect
 	user32.NewProc("GetClientRect").Call(u.hwnd, uintptr(unsafe.Pointer(&area)))
 	u.width = int(area.R)
 	u.height = int(area.B)
 	applyDarkWindowChrome(u.hwnd, uiBG, 0x1E2636)
-	u.tray = notifyIcon{Window: u.hwnd, ID: 1, Flags: 7, Callback: 0x8001, Icon: wc.Icon}
+	u.tray = notifyIcon{Window: u.hwnd, ID: 1, Flags: nifMessage | nifIcon | nifTip, Callback: appTray, Icon: wc.Icon}
 	u.tray.Size = uint32(unsafe.Sizeof(u.tray))
 	copy(u.tray.Tip[:], utf16.Encode([]rune("Mouse Hub · 双击打开 / 右键退出")))
 	if err := u.addTrayIcon(); err != nil {
@@ -162,17 +266,17 @@ func newNativeUI(e *hub.Engine, data string) (*nativeUI, error) {
 	}
 	t, _, _ := user32.NewProc("RegisterWindowMessageW").Call(uintptr(unsafe.Pointer(utf("TaskbarCreated"))))
 	u.taskbarMessage = uint32(t)
+	if qaMode {
+		started = true
+		return u, nil
+	}
 	u.hookCallback = syscall.NewCallback(func(h uintptr, event uint32, window uintptr, obj, child int32, thread, ms uint32) uintptr {
 		e.Wake()
 		return 0
 	})
-	u.hook, _, _ = user32.NewProc("SetWinEventHook").Call(3, 3, 0, u.hookCallback, 0, 0, 0)
-	if u.hook == 0 && !qaMode {
+	u.hook, _, _ = user32.NewProc("SetWinEventHook").Call(eventSystemForeground, eventSystemForeground, 0, u.hookCallback, 0, 0, wineventOutOfContext)
+	if u.hook == 0 {
 		return nil, fmt.Errorf("无法监听前台窗口事件")
-	}
-	if qaMode {
-		started = true
-		return u, nil
 	}
 	// Register the HID interface class; Windows broadcasts arrivals/removals.
 	type devFilter struct {
@@ -180,7 +284,7 @@ func newNativeUI(e *hub.Engine, data string) (*nativeUI, error) {
 		Class                syscall.GUID
 		Name                 uint16
 	}
-	filter := devFilter{Type: 5, Class: syscall.GUID{Data1: 0x4d1e55b2, Data2: 0xf16f, Data3: 0x11cf, Data4: [8]byte{0x88, 0xcb, 0, 0x11, 0x11, 0, 0, 0x30}}}
+	filter := devFilter{Type: dbtDevInterface, Class: syscall.GUID{Data1: 0x4d1e55b2, Data2: 0xf16f, Data3: 0x11cf, Data4: [8]byte{0x88, 0xcb, 0, 0x11, 0x11, 0, 0, 0x30}}}
 	filter.Size = uint32(unsafe.Sizeof(filter))
 	u.deviceNotify, _, _ = user32.NewProc("RegisterDeviceNotificationW").Call(u.hwnd, uintptr(unsafe.Pointer(&filter)), 0)
 	started = true
@@ -188,7 +292,7 @@ func newNativeUI(e *hub.Engine, data string) (*nativeUI, error) {
 }
 
 func (u *nativeUI) addTrayIcon() error {
-	if r, _, callErr := winTrayIcon.Call(0, uintptr(unsafe.Pointer(&u.tray))); r == 0 {
+	if r, _, callErr := winTrayIcon.Call(nimAdd, uintptr(unsafe.Pointer(&u.tray))); r == 0 {
 		if !qaMode {
 			return fmt.Errorf("无法创建系统托盘图标")
 		}
@@ -204,7 +308,7 @@ func nativeWndProc(hwnd, msg, wp, lp uintptr) uintptr {
 		return r
 	}
 	switch msg {
-	case 0x001C: // WM_ACTIVATEAPP
+	case wmActivateApp:
 		if wp != 0 {
 			u.engine.RefreshDevices()
 		} else {
@@ -218,19 +322,19 @@ func nativeWndProc(hwnd, msg, wp, lp uintptr) uintptr {
 		if uint8(wp) != 0 {
 			return 0
 		}
-	case 0x0014: // WM_ERASEBKGND
+	case wmEraseBackground:
 		return 1
-	case 0x0133, 0x0138: // WM_CTLCOLOREDIT / WM_CTLCOLORSTATIC (read-only EDIT)
+	case wmCtlColorEdit, wmCtlColorStatic: // The latter also covers read-only EDIT.
 		gdiTextColor.Call(wp, rgb(int(uiText)))
 		gdiSetBkColor.Call(wp, rgb(int(uiInputBG)))
-		brush, _, _ := gdiStock.Call(18) // DC_BRUSH
+		brush, _, _ := gdiStock.Call(dcBrush)
 		gdiSetBrushColor.Call(wp, rgb(int(uiInputBG)))
 		return brush
-	case 0x000F: // WM_PAINT
+	case wmPaint:
 		u.paint(hwnd)
 		return 0
-	case 0x0005: // WM_SIZE
-		if wp == 1 { // SIZE_MINIMIZED
+	case wmSize:
+		if wp == sizeMinimized {
 			u.suspendCanvas()
 		} else {
 			u.width, u.height = int(lp&65535), int((lp>>16)&65535)
@@ -245,14 +349,14 @@ func nativeWndProc(hwnd, msg, wp, lp uintptr) uintptr {
 			}
 		}
 		return 0
-	case 0x02E0: // WM_DPICHANGED
+	case wmDPIChanged:
 		if lp != 0 {
 			r := (*rect)(unsafe.Pointer(lp))
-			winSetWindowPos.Call(hwnd, 0, uintptr(r.L), uintptr(r.T), uintptr(r.R-r.L), uintptr(r.B-r.T), 0x0014)
+			winSetWindowPos.Call(hwnd, 0, uintptr(r.L), uintptr(r.T), uintptr(r.R-r.L), uintptr(r.B-r.T), swpNoActivate|swpNoZOrder)
 		}
 		return 0
-	case 0x0020: // WM_SETCURSOR / HTCLIENT
-		if wp == hwnd && uint16(lp) == 1 {
+	case wmSetCursor:
+		if wp == hwnd && uint16(lp) == htClient {
 			cursor := u.arrowCursor
 			var p point
 			winGetCursorPos.Call(uintptr(unsafe.Pointer(&p)))
@@ -263,69 +367,69 @@ func nativeWndProc(hwnd, msg, wp, lp uintptr) uintptr {
 			winSetCursor.Call(cursor)
 			return 1
 		}
-	case 0x0200: // WM_MOUSEMOVE
+	case wmMouseMove:
 		u.mouseMove(messagePoint(lp))
 		return 0
-	case 0x02A3: // WM_MOUSELEAVE
+	case wmMouseLeave:
 		u.pointerInside = false
 		if u.setHover("") {
 			u.repaint()
 		}
 		return 0
-	case 0x0201, 0x0203: // WM_LBUTTONDOWN, WM_LBUTTONDBLCLK
+	case wmLButtonDown, wmLButtonDblClk:
 		u.mouseDown(messagePoint(lp))
 		return 0
-	case 0x0202: // WM_LBUTTONUP
+	case wmLButtonUp:
 		u.mouseUp(messagePoint(lp))
 		return 0
-	case 0x0215, 0x001F: // WM_CAPTURECHANGED, WM_CANCELMODE
+	case wmCaptureChanged, wmCancelMode:
 		if u.clearPress() {
 			u.repaint()
 		}
-		if msg == 0x001F {
+		if msg == wmCancelMode {
 			if h, _, _ := winGetCapture.Call(); h == hwnd {
 				winReleaseCapture.Call()
 			}
 		}
 		return 0
-	case 0x020A: // WM_MOUSEWHEEL
+	case wmMouseWheel:
 		if u.scrollPopup(int(int16(wp >> 16))) {
 			return 0
 		}
-	case 0x0100: // WM_KEYDOWN (EDIT key messages are also handled in run)
+	case wmKeyDown: // EDIT key messages are also handled in run.
 		if u.keyDown(wp) {
 			return 0
 		}
-	case 0x0111: // WM_COMMAND
+	case wmCommand:
 		if u.editCommand(lp, wp>>16) {
 			return 0
 		}
-	case 0x0010: // WM_CLOSE
+	case wmClose:
 		u.hide()
 		return 0
-	case 0x0002: // WM_DESTROY
+	case wmDestroy:
 		user32.NewProc("PostQuitMessage").Call(0)
 		return 0
-	case 0x0219: // WM_DEVICECHANGE
+	case wmDeviceChange:
 		if qaMode {
 			return 0
 		}
-		if wp == 0x8004 {
+		if wp == dbtRemoveComplete {
 			u.engine.DeviceRemoved(deviceNotificationPath(lp))
 		}
-		if wp == 0x8000 {
+		if wp == dbtDeviceArrival {
 			u.engine.DevicesChanged()
 		}
 		return 0
-	case 0x8001:
-		if lp == 0x203 {
+	case appTray:
+		if lp == wmLButtonDblClk {
 			u.show()
 		}
-		if lp == 0x205 {
+		if lp == wmRButtonUp {
 			u.trayMenu()
 		}
 		return 0
-	case 0x8004:
+	case appShow:
 		u.show()
 		return 0
 	case appLayout:
@@ -337,14 +441,37 @@ func nativeWndProc(hwnd, msg, wp, lp uintptr) uintptr {
 		u.onEngineUpdate()
 		return 0
 	case appQAView:
-		if qaMode && wp < uintptr(len(uiPages)) {
-			u.navigate(uiPages[wp].id)
-			u.closeDropdown()
-			if lp == 1 && len(u.dropdowns) > 0 {
-				u.toggleDropdown(u.dropdowns[0].id)
-			}
+		if !qaMode || !u.visible || wp >= uintptr(len(uiPages)) {
 			return 0
 		}
+		page := uiPages[wp].id
+		u.navigate(page)
+		u.closeDropdown()
+		if u.view != page {
+			return 0
+		}
+		switch lp {
+		case qaNoPopup:
+			return 1
+		case qaLODPopup:
+			u.toggleDropdown("lod")
+		case qaProfilePopup:
+			u.toggleDropdown("header:profile")
+		}
+		if u.activeDropdown() != nil {
+			return 1
+		}
+		return 0
+	case appQASelect:
+		if qaMode && u.menuID == "header:profile" {
+			if d := u.activeDropdown(); d != nil && wp < uintptr(d.count) {
+				choose := d.choose
+				u.closeDropdown()
+				choose(int(wp))
+				return 1
+			}
+		}
+		return 0
 	}
 	if uint32(msg) == u.taskbarMessage && u.taskbarMessage != 0 {
 		_ = u.addTrayIcon()
@@ -363,7 +490,7 @@ func deviceNotificationPath(lp uintptr) string {
 	}
 	header := (*[3]uint32)(unsafe.Pointer(lp))
 	size := header[0]
-	if header[1] != 5 || size < 30 || size > 65536 {
+	if header[1] != dbtDevInterface || size < 30 || size > 65536 {
 		return ""
 	}
 	name := unsafe.Slice((*uint16)(unsafe.Pointer(lp+28)), (size-28)/2)
@@ -381,11 +508,11 @@ func (u *nativeUI) run(hidden bool) {
 		if int32(r) <= 0 {
 			break
 		}
-		if m.Message == 0x100 && m.H != u.hwnd && u.keyDown(m.W) {
+		if m.Message == wmKeyDown && m.H != u.hwnd && u.keyDown(m.W) {
 			continue
 		}
 		var handled uintptr
-		if u.focusEdit != "" || m.Message == 0x100 && m.W == 9 {
+		if u.focusEdit != "" || m.Message == wmKeyDown && m.W == vkTab {
 			handled, _, _ = user32.NewProc("IsDialogMessageW").Call(u.hwnd, uintptr(unsafe.Pointer(&m)))
 		}
 		if handled == 0 {
@@ -431,26 +558,21 @@ func (u *nativeUI) updateWindowTitle(state hub.State) {
 	if !ok || u.hwnd == 0 || u.windowProfile == profile.Name {
 		return
 	}
-	winSend.Call(u.hwnd, 0x000C, 0, uintptr(unsafe.Pointer(utf(windowTitle()+": "+profile.Name))))
+	winSend.Call(u.hwnd, wmSetText, 0, uintptr(unsafe.Pointer(utf(windowTitle()+": "+profile.Name))))
 	u.windowProfile = profile.Name
 }
 func (u *nativeUI) onEngineUpdate() {
-	var completed *uiWorkResult
+	var result uiWorkResult
+	var completed bool
 	select {
-	case result := <-u.results:
-		completed = &result
+	case result = <-u.results:
+		completed = true
 	default:
 	}
-	next, ok := u.engine.TrySnapshot()
-	if !ok {
-		if completed == nil {
-			return
-		}
-		next = completed.state
-	}
-	if completed != nil {
-		u.busy, u.note, u.noteError = false, completed.note, completed.failed
-		if completed.committed {
+	next := u.engine.Snapshot()
+	if completed {
+		u.busy, u.note, u.noteError = false, result.note, result.failed
+		if result.committed {
 			u.dirty = false
 		}
 	}
@@ -463,7 +585,7 @@ func (u *nativeUI) onEngineUpdate() {
 		return
 	}
 	// Collect against the old device before layout reassigns the pooled input.
-	if completed == nil && !u.busy {
+	if !completed && !u.busy {
 		if old := u.selectedDevice(); old != nil {
 			retained := false
 			for i := range next.Devices {
@@ -489,25 +611,23 @@ func (u *nativeUI) resumeCanvas() {
 		return
 	}
 	u.visible = true
-	if next, ok := u.engine.TrySnapshot(); ok {
-		u.state = next
-		if !u.dirty && !u.busy {
-			u.config = hub.Clone(next.Config)
-		}
+	u.state = u.engine.Snapshot()
+	if !u.dirty && !u.busy {
+		u.config = hub.Clone(u.state.Config)
 	}
 	u.engine.SetVisible(true)
 }
 
 func (u *nativeUI) show() {
 	u.resumeCanvas()
-	winShow.Call(u.hwnd, 9)
-	user32.NewProc("SetForegroundWindow").Call(u.hwnd)
 	u.layout()
+	winShow.Call(u.hwnd, swRestore)
+	user32.NewProc("SetForegroundWindow").Call(u.hwnd)
 }
 
 func (u *nativeUI) hide() {
 	u.suspendCanvas()
-	winShow.Call(u.hwnd, 0)
+	winShow.Call(u.hwnd, swHide)
 }
 
 func (u *nativeUI) suspendCanvas() {
@@ -523,6 +643,7 @@ func (u *nativeUI) suspendCanvas() {
 	u.fonts.destroy()
 	releaseMouseImages()
 	u.hits, u.popupHits, u.dropdowns, u.editSpecs = nil, nil, nil, nil
+	u.text = uiSceneText{}
 }
 func (u *nativeUI) cleanup() {
 	u.closeOnce.Do(func() {
@@ -533,7 +654,7 @@ func (u *nativeUI) cleanup() {
 		if u.deviceNotify != 0 {
 			user32.NewProc("UnregisterDeviceNotification").Call(u.deviceNotify)
 		}
-		winTrayIcon.Call(2, uintptr(unsafe.Pointer(&u.tray)))
+		winTrayIcon.Call(nimDelete, uintptr(unsafe.Pointer(&u.tray)))
 		nativeCurrent = nil
 		u.destroyEdits()
 		u.canvas.destroy()
@@ -553,7 +674,7 @@ func (u *nativeUI) trayMenu() {
 	var p point
 	user32.NewProc("GetCursorPos").Call(uintptr(unsafe.Pointer(&p)))
 	user32.NewProc("SetForegroundWindow").Call(u.hwnd)
-	c, _, _ := user32.NewProc("TrackPopupMenu").Call(m, 0x102, uintptr(p.X), uintptr(p.Y), 0, u.hwnd, 0)
+	c, _, _ := user32.NewProc("TrackPopupMenu").Call(m, tpmReturnCmd|tpmRightButton, uintptr(p.X), uintptr(p.Y), 0, u.hwnd, 0)
 	if c == 1 {
 		u.show()
 	}
@@ -566,8 +687,8 @@ func (u *nativeUI) quit() {
 		return
 	}
 	if u.dirty {
-		r, _, _ := user32.NewProc("MessageBoxW").Call(u.hwnd, uintptr(unsafe.Pointer(utf("尚有未保存的更改。放弃更改并退出？"))), uintptr(unsafe.Pointer(utf("Mouse Hub"))), 0x24)
-		if r != 6 {
+		r, _, _ := user32.NewProc("MessageBoxW").Call(u.hwnd, uintptr(unsafe.Pointer(utf("尚有未保存的更改。放弃更改并退出？"))), uintptr(unsafe.Pointer(utf("Mouse Hub"))), mbYesNo|mbIconQuestion)
+		if r != idYes {
 			return
 		}
 	}
@@ -576,7 +697,6 @@ func (u *nativeUI) quit() {
 }
 
 type uiWorkResult struct {
-	state             hub.State
 	note              string
 	failed, committed bool
 }
@@ -601,7 +721,6 @@ func (u *nativeUI) startWork(fn func() error, pending, success string) {
 			_, result.committed = err.(uiApplyError)
 			result.note, result.failed = err.Error(), true
 		}
-		result.state = u.engine.Snapshot()
 		u.results <- result
 		u.notify()
 	}()

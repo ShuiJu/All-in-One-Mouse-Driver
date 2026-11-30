@@ -41,7 +41,6 @@ const (
 
 	uiWidth        = 1280
 	uiHeight       = 800
-	uiGutter       = 24
 	uiBody         = 14
 	uiSmall        = 12
 	uiNormalWeight = 400
@@ -54,6 +53,26 @@ const (
 	uiMenuPad    = 6
 	uiMenuMax    = 7
 	uiEditCount  = 2 // Endgame has two simultaneous fields; other views have one.
+)
+
+const (
+	dtCenter = 0x0001
+	dtRight  = 0x0002
+
+	emSetSel       = 0x00B1
+	emSetLimitText = 0x00C5
+	emSetReadOnly  = 0x00CF
+	emSetMargins   = 0x00D3
+	enSetFocus     = 0x0100
+	enKillFocus    = 0x0200
+	enChange       = 0x0300
+	esAutoHScroll  = 0x0080
+	ecLeftMargin   = 0x0001
+	ecRightMargin  = 0x0002
+	vkControl      = 0x11
+	vkEscape       = 0x1B
+	keyDownMask    = 0x8000
+	tmeLeave       = 0x00000002
 )
 
 type uiStyle uint8
@@ -182,8 +201,7 @@ func (u *nativeUI) drawLabel(s string, x, y, w, h, size, weight int, col uint32,
 		return
 	}
 	r := u.box(x, y, w, h)
-	// DT_END_ELLIPSIS | DT_SINGLELINE | DT_VCENTER, plus caller alignment.
-	u.canvas.drawText(&u.fonts, s, int(r.L), int(r.T), int(r.R-r.L), int(r.B-r.T), u.unit(size), weight, col, flags|0x8024, mono)
+	u.canvas.drawText(&u.fonts, s, int(r.L), int(r.T), int(r.R-r.L), int(r.B-r.T), u.unit(size), weight, col, flags|dtEndEllipsis|dtSingleLine|dtVCenter, mono)
 }
 func (u *nativeUI) label(s string, x, y, w, h, size, weight int, col uint32, flags uintptr) {
 	u.drawLabel(s, x, y, w, h, size, weight, col, flags, false)
@@ -193,7 +211,7 @@ func (u *nativeUI) labelWidth(s string, size, weight int) int {
 	if u.building || u.canvas.dc == 0 || u.width <= 0 {
 		return 0
 	}
-	width := drawNativeText(u.canvas.dc, u.fonts.get(u.unit(size), weight, false), s, rect{}, 0, 0x420) // DT_CALCRECT | DT_SINGLELINE
+	width := drawNativeText(u.canvas.dc, u.fonts.get(u.unit(size), weight, false), s, rect{}, 0, dtCalcRect|dtSingleLine)
 	return (width*uiWidth + u.width - 1) / u.width
 }
 
@@ -217,14 +235,13 @@ func (u *nativeUI) line(x1, y1, x2, y2, width int, c uint32) {
 }
 func (u *nativeUI) chip(s string, x, y, w, h int, fg, bg uint32) {
 	u.round(x, y, w, h, h/2, bg, 0)
-	u.label(s, x+8, y, w-16, h, uiSmall, 600, fg, 1)
+	u.label(s, x+8, y, w-16, h, uiSmall, 600, fg, dtCenter)
 }
 
-func (u *nativeUI) button(id, label, icon string, x, y, w, h int, style uiStyle, enabled bool, fn func()) {
+// Actions are registered separately, only on the build pass; accepting a
+// callback here would make its closure escape even on a paint-only pass.
+func (u *nativeUI) button(id, label, icon string, x, y, w, h int, style uiStyle, enabled bool) {
 	if u.building {
-		if enabled {
-			u.hit(id, x, y, w, h, fn)
-		}
 		return
 	}
 	fill, border := u.surface(id, style == uiSelected, enabled)
@@ -252,7 +269,7 @@ func (u *nativeUI) button(id, label, icon string, x, y, w, h int, style uiStyle,
 	}
 	switch {
 	case icon == "":
-		u.label(label, x+9, y, w-18, h, uiBody, 600, fg, 1)
+		u.label(label, x+9, y, w-18, h, uiBody, 600, fg, dtCenter)
 	case label == "":
 		u.icon(icon, x+(w-17)/2, y+(h-17)/2, 17, fg)
 	default:
@@ -298,15 +315,18 @@ func (d *uiDropdown) rowWidth(w int) int {
 	return w
 }
 
-func (u *nativeUI) dropdown(id, label string, x, y, w, h, count, current int, onLabel func(int) string, onChoose func(int)) {
+func (u *nativeUI) registerDropdown(id string, x, y, w, h, count, current int, onLabel func(int) string, onChoose func(int)) {
+	if count > 0 {
+		u.dropdowns = append(u.dropdowns, uiDropdown{id, x, y, w, h, count, current, onLabel, onChoose})
+		u.hit(id, x, y, w, h, func() { u.toggleDropdown(id) })
+	}
+}
+
+func (u *nativeUI) dropdown(id, label string, x, y, w, h int, enabled bool) {
 	if u.building {
-		if count > 0 {
-			u.dropdowns = append(u.dropdowns, uiDropdown{id, x, y, w, h, count, current, onLabel, onChoose})
-			u.hit(id, x, y, w, h, func() { u.toggleDropdown(id) })
-		}
 		return
 	}
-	fill, border := u.surface(id, u.menuID == id, count > 0)
+	fill, border := u.surface(id, u.menuID == id, enabled)
 	u.round(x, y, w, h, 10, fill, border)
 	u.label(label, x+13, y, w-44, h, uiBody, 600, uiText, 0)
 	u.icon("chevron-down", x+w-27, y+(h-16)/2, 16, uiMuted)
@@ -451,7 +471,8 @@ func (u *nativeUI) dragTo(p point) bool {
 	}
 	if !u.dragging {
 		dx, dy := int64(p.X)-int64(u.dragStart.X), int64(p.Y)-int64(u.dragStart.Y)
-		if dx*dx+dy*dy <= uiDragSlop*uiDragSlop {
+		slop := int64(u.unit(uiDragSlop))
+		if dx*dx+dy*dy <= slop*slop {
 			return false
 		}
 		u.dragging = true
@@ -546,7 +567,7 @@ func (u *nativeUI) mouseMove(p point) {
 	inside := contains(rect{R: int32(u.width), B: int32(u.height)}, p)
 	if inside && !u.pointerInside {
 		u.pointerInside = true
-		t := uiMouseTrack{flags: 2, window: u.hwnd}
+		t := uiMouseTrack{flags: tmeLeave, window: u.hwnd}
 		t.size = uint32(unsafe.Sizeof(t))
 		winTrackMouse.Call(uintptr(unsafe.Pointer(&t)))
 	}
@@ -593,7 +614,7 @@ func (u *nativeUI) mouseUp(p point) {
 }
 
 func (u *nativeUI) keyDown(key uintptr) bool {
-	if key == 27 {
+	if key == vkEscape {
 		if u.closeDropdown() {
 			return true
 		}
@@ -602,13 +623,13 @@ func (u *nativeUI) keyDown(key uintptr) bool {
 	if key != 'A' && key != 'S' {
 		return false
 	}
-	ctrl, _, _ := winGetKeyState.Call(0x11)
-	if ctrl&0x8000 == 0 {
+	ctrl, _, _ := winGetKeyState.Call(vkControl)
+	if ctrl&keyDownMask == 0 {
 		return false
 	}
 	if key == 'A' && u.focusEdit != "" {
 		if e := u.findEdit(u.focusEdit); e != nil && e.hwnd != 0 {
-			winSend.Call(e.hwnd, 0x00B1, 0, ^uintptr(0)) // EM_SETSEL
+			winSend.Call(e.hwnd, emSetSel, 0, ^uintptr(0))
 			return true
 		}
 	}
@@ -627,13 +648,16 @@ type uiEditSpec struct {
 	enabled    bool
 }
 
+type uiEditContext struct{ device, profile string }
+
 type uiEdit struct {
-	hwnd                      uintptr
-	key, context, model, text string
-	area                      rect
-	visible, readonly         bool
-	font                      uintptr
-	lineHeight                int32
+	hwnd              uintptr
+	key, model, text  string
+	context           uiEditContext
+	area              rect
+	visible, readonly bool
+	font              uintptr
+	lineHeight        int32
 }
 
 func (u *nativeUI) input(key, value string, x, y, w, h int, enabled bool) {
@@ -665,14 +689,14 @@ func (u *nativeUI) input(key, value string, x, y, w, h int, enabled bool) {
 	}
 }
 
-func (u *nativeUI) editContext(key string) string {
+func (u *nativeUI) editContext(key string) uiEditContext {
 	switch key {
 	case "name":
-		return u.editingProfile
+		return uiEditContext{profile: u.editingProfile}
 	case "deviceName":
-		return u.selected
+		return uiEditContext{device: u.selected}
 	default:
-		return u.selected + "\x00" + u.editingProfile
+		return uiEditContext{device: u.selected, profile: u.editingProfile}
 	}
 }
 
@@ -720,7 +744,7 @@ func (u *nativeUI) setEditText(e *uiEdit, value string) {
 	if e.hwnd != 0 {
 		was := u.syncingEdits
 		u.syncingEdits = true
-		winSend.Call(e.hwnd, 0x000C, 0, uintptr(unsafe.Pointer(utf(value))))
+		winSend.Call(e.hwnd, wmSetText, 0, uintptr(unsafe.Pointer(utf(value))))
 		u.syncingEdits = was
 	}
 }
@@ -747,8 +771,9 @@ func (u *nativeUI) syncEdits() {
 			u.showEdit(e, false)
 			continue
 		}
-		if e.key != s.key || e.context != u.editContext(s.key) || e.model != s.value {
-			e.key, e.context, e.model = s.key, u.editContext(s.key), s.value
+		context := u.editContext(s.key)
+		if e.key != s.key || e.context != context || e.model != s.value {
+			e.key, e.context, e.model = s.key, context, s.value
 			u.setEditText(e, s.value)
 		}
 		if u.dragging || (popup != (rect{}) && intersects(popup, u.box(s.x, s.y, s.w, s.h))) {
@@ -756,17 +781,17 @@ func (u *nativeUI) syncEdits() {
 			continue
 		}
 		if e.hwnd == 0 {
-			// WS_CHILD | WS_TABSTOP | ES_AUTOHSCROLL; no border, client edge or scrollbar.
-			e.hwnd, _, _ = winCreate.Call(0, uintptr(unsafe.Pointer(utf("EDIT"))), uintptr(unsafe.Pointer(utf(e.text))), 0x40010080, 0, 0, 0, 0, u.hwnd, uintptr(100+i), u.instance, 0)
+			const editStyle = wsChild | wsTabStop | esAutoHScroll
+			e.hwnd, _, _ = winCreate.Call(0, uintptr(unsafe.Pointer(utf("EDIT"))), uintptr(unsafe.Pointer(utf(e.text))), editStyle, 0, 0, 0, 0, u.hwnd, uintptr(100+i), u.instance, 0)
 			if e.hwnd == 0 {
 				continue
 			}
-			winSend.Call(e.hwnd, 0x00C5, 120, 0) // EM_SETLIMITTEXT (60 supplementary characters)
-			winSend.Call(e.hwnd, 0x00D3, 3, 0)   // EM_SETMARGINS (container supplies padding)
+			winSend.Call(e.hwnd, emSetLimitText, 120, 0)                      // 60 supplementary characters
+			winSend.Call(e.hwnd, emSetMargins, ecLeftMargin|ecRightMargin, 0) // Container supplies padding.
 		}
 		font := u.fonts.get(u.unit(uiBody), uiNormalWeight, false)
 		if font != e.font || e.lineHeight == 0 {
-			winSend.Call(e.hwnd, 0x0030, font, 1)
+			winSend.Call(e.hwnd, wmSetFont, font, 1)
 			e.font = font
 			e.lineHeight = editLineHeight(e.hwnd, font, int32(u.unit(uiBody+3)))
 		}
@@ -775,7 +800,7 @@ func (u *nativeUI) syncEdits() {
 			if u.busy {
 				ro = 1
 			}
-			winSend.Call(e.hwnd, 0x00CF, ro, 0) // EM_SETREADONLY
+			winSend.Call(e.hwnd, emSetReadOnly, ro, 0)
 			e.readonly = u.busy
 		}
 		box := u.box(s.x+11, s.y, s.w-22, s.h)
@@ -785,7 +810,7 @@ func (u *nativeUI) syncEdits() {
 		y := box.T + (box.B-box.T-h)/2
 		r := rect{box.L, y, box.R, y + h}
 		if r != e.area {
-			winSetWindowPos.Call(e.hwnd, 0, uintptr(r.L), uintptr(r.T), uintptr(max(1, r.R-r.L)), uintptr(max(1, r.B-r.T)), 0x0014)
+			winSetWindowPos.Call(e.hwnd, 0, uintptr(r.L), uintptr(r.T), uintptr(max(1, r.R-r.L)), uintptr(max(1, r.B-r.T)), swpNoActivate|swpNoZOrder)
 			e.area = r
 		}
 		u.showEdit(e, true)
@@ -817,14 +842,14 @@ func (u *nativeUI) showEdit(e *uiEdit, visible bool) {
 	}
 	e.visible = visible
 	if visible {
-		winShow.Call(e.hwnd, 8)
+		winShow.Call(e.hwnd, swShowNoActivate)
 		return
-	} // SW_SHOWNA
+	}
 	if u.focusEdit == e.key {
 		winSetFocus.Call(u.hwnd)
 		u.focusEdit = ""
 	}
-	winShow.Call(e.hwnd, 0)
+	winShow.Call(e.hwnd, swHide)
 }
 
 func (u *nativeUI) editCommand(hwnd, code uintptr) bool {
@@ -837,17 +862,17 @@ func (u *nativeUI) editCommand(hwnd, code uintptr) bool {
 			continue
 		}
 		switch code {
-		case 0x0100: // EN_SETFOCUS
+		case enSetFocus:
 			if e.visible && u.focusEdit != e.key {
 				u.focusEdit = e.key
 				u.repaint()
 			}
-		case 0x0200: // EN_KILLFOCUS
+		case enKillFocus:
 			if u.focusEdit == e.key {
 				u.focusEdit = ""
 				u.repaint()
 			}
-		case 0x0300: // EN_CHANGE
+		case enChange:
 			if !u.syncingEdits && !u.busy {
 				if v := textOf(hwnd); v != e.text {
 					e.text = v
@@ -881,7 +906,7 @@ func (u *nativeUI) destroyEdits() {
 		if e.hwnd != 0 {
 			winDestroy.Call(e.hwnd)
 		}
-		e.hwnd, e.font, e.area, e.visible, e.readonly = 0, 0, rect{}, false, false
+		*e = uiEdit{}
 	}
 	u.focusEdit = ""
 }

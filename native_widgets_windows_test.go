@@ -9,6 +9,7 @@ import (
 	"runtime"
 	"testing"
 	"time"
+	"unsafe"
 )
 
 func uiFixture(view, brand string) *nativeUI {
@@ -21,7 +22,7 @@ func uiFixture(view, brand string) *nativeUI {
 	if brand != "endgame" {
 		devices = []hub.Device{{ID: "test-device", Brand: brand, Name: brand + " device", TrajectorySupported: true, IdentityStatus: hub.IdentityCurrent}}
 	}
-	return &nativeUI{view: view, width: uiWidth, height: uiHeight, config: hub.Clone(c),
+	return &nativeUI{view: view, uiWindow: uiWindow{width: uiWidth, height: uiHeight}, config: hub.Clone(c),
 		state: hub.State{Config: c, Devices: devices, Events: []hub.Event{{Time: "12:34:56", Message: "配置已保存"}}}}
 }
 
@@ -208,6 +209,139 @@ func TestLODNearestTickHoverAndClick(t *testing.T) {
 	}
 }
 
+func TestScaledHitGeometry(t *testing.T) {
+	for _, width := range []int{1600, 1920, 2560} {
+		t.Run(fmt.Sprint(width), func(t *testing.T) {
+			u := uiFixture("home", "endgame")
+			u.width, u.height = width, width*uiHeight/uiWidth
+			u.layout()
+			home := u.box(294, 452, 170, 44)
+			p := point{home.L, home.T}
+			if h := u.hitAt(p); h == nil || h.id != "home.performance" || u.hitAt(point{home.R, home.T}) != nil {
+				t.Fatal("scaled button bounds did not use half-open edges")
+			}
+			if !u.pressAt(p) {
+				t.Fatal("scaled button could not be pressed")
+			}
+			u.mouseUp(p)
+			if u.view != "performance" {
+				t.Fatal("scaled button did not navigate")
+			}
+			u.navigate("parameters")
+			for _, tc := range []struct{ boundary, left, right int }{{329, 7, 8}, {367, 8, 9}} {
+				for side, want := range []int{tc.left, tc.right} {
+					p := point{u.x(tc.boundary) + int32(side) - 1, u.y(445)}
+					if !u.pressAt(p) || u.pressID != fmt.Sprintf("lod:tick:%d", want) {
+						t.Fatalf("scaled LOD boundary %v hit %q, want %d", p, u.pressID, want)
+					}
+					u.mouseUp(p)
+					if got := u.tuningParameters().LOD; got != want {
+						t.Fatalf("scaled LOD click chose %d, want %d", got, want)
+					}
+				}
+			}
+			trigger := hitCenter(t, u, "lod")
+			u.pressAt(trigger)
+			u.mouseUp(trigger)
+			d := u.activeDropdown()
+			if d == nil || d.id != "lod" {
+				t.Fatal("scaled LOD trigger did not open its popup")
+			}
+			u.scrollPopup(-240)
+			x, y, w, h := d.panel()
+			panel := u.box(x, y, w, h)
+			if panel.T < u.y(uiMenuTop) || panel.B > u.y(uiMenuBottom) || panel.R > int32(width) {
+				t.Fatalf("popup outside the scaled viewport: %+v", panel)
+			}
+			last := u.popupHits[len(u.popupHits)-1]
+			p = point{last.area.R - 1, last.area.B - 1}
+			if !contains(panel, p) || u.hitAt(point{last.area.R, p.Y}) != nil || u.hitAt(point{p.X, last.area.B}) != nil {
+				t.Fatalf("scaled last option leaked past its bounds: %+v", last.area)
+			}
+			u.pressAt(p)
+			u.mouseUp(p)
+			if u.menuID != "" || u.tuningParameters().LOD != 17 {
+				t.Fatal("scaled last option did not select 1.7 mm")
+			}
+			u.navigate("profiles")
+			start := hitCenter(t, u, "profile-card:game")
+			u.pressAt(start)
+			slop := int32(width * uiDragSlop / uiWidth)
+			if u.dragTo(point{start.X + slop, start.Y}) || !u.dragTo(point{start.X + slop + 1, start.Y}) {
+				t.Fatal("drag threshold did not scale with the canvas")
+			}
+		})
+	}
+}
+
+func TestNativeEditPoolLifecycle(t *testing.T) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+
+	u := uiFixture("parameters", "endgame")
+	var err error
+	u.engine, err = hub.NewEngine(filepath.Join(t.TempDir(), "config.json"), readOnlyHardware{}, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range 8 {
+		u.config.Profiles = append(u.config.Profiles, hub.Profile{ID: fmt.Sprintf("p%d", i), Name: fmt.Sprintf("Profile %d", i)})
+	}
+	// An off-screen, non-activating parent using a system class keeps this test
+	// independent of tray registration, hooks, the message loop and real HID.
+	const wsPopup = 0x80000000
+	offscreen := -32000
+	u.hwnd, _, err = winCreate.Call(0, uintptr(unsafe.Pointer(utf("STATIC"))), 0, wsPopup,
+		uintptr(offscreen), uintptr(offscreen), uiWidth, uiHeight, 0, 0, 0, 0)
+	if u.hwnd == 0 {
+		t.Fatalf("create EDIT test parent: %v", err)
+	}
+	defer winDestroy.Call(u.hwnd)
+	defer u.suspendCanvas()
+	winShow.Call(u.hwnd, swShowNoActivate)
+	u.visible = true
+	u.layout()
+	isWindow := user32.NewProc("IsWindow")
+	check := func(h uintptr, wantVisible bool) {
+		t.Helper()
+		if exists, _, _ := isWindow.Call(h); exists == 0 {
+			t.Fatalf("missing child window %#x", h)
+		}
+		if visible, _, _ := winIsVisible.Call(h); (visible != 0) != wantVisible {
+			t.Fatalf("child %#x visibility = %v, want %v", h, visible != 0, wantVisible)
+		}
+	}
+	power, deep := u.editHandle("powerSaving"), u.editHandle("deepSleep")
+	check(power, true)
+	check(deep, true)
+	u.layout()
+	if u.editHandle("powerSaving") != power || u.editHandle("deepSleep") != deep {
+		t.Fatal("layout replaced an existing EDIT slot")
+	}
+	u.toggleDropdown("header:profile")
+	check(power, false)
+	check(deep, true)
+	if u.editHandle("powerSaving") != 0 || u.edits[0].hwnd != power {
+		t.Fatal("popup did not hide and retain the overlapped EDIT")
+	}
+	u.closeDropdown()
+	check(power, true)
+	u.navigate("overview")
+	if u.editHandle("deviceName") != power {
+		t.Fatal("navigation did not reuse the first HWND for a different field")
+	}
+	check(deep, false)
+	u.suspendCanvas()
+	if u.edits != ([uiEditCount]uiEdit{}) {
+		t.Fatalf("suspended pool retained state: %+v", u.edits)
+	}
+	for _, h := range []uintptr{power, deep} {
+		if exists, _, _ := isWindow.Call(h); exists != 0 {
+			t.Fatalf("suspend kept EDIT window %#x", h)
+		}
+	}
+}
+
 func TestVirtualDragBindsProgram(t *testing.T) {
 	u := uiFixture("profiles", "endgame")
 	e, err := hub.NewEngine(filepath.Join(t.TempDir(), "config.json"), readOnlyHardware{}, nil, nil)
@@ -243,14 +377,15 @@ func TestVirtualDragBindsProgram(t *testing.T) {
 		if r.failed {
 			t.Fatal(r.note)
 		}
+		state := e.Snapshot()
 		found := false
-		for _, b := range r.state.Config.Bindings {
+		for _, b := range state.Config.Bindings {
 			if b.Process == "cs2.exe" && b.ProfileID == "game" {
 				found = true
 			}
 		}
 		if !found {
-			t.Fatalf("program not saved with dragged profile: %+v", r.state.Config.Bindings)
+			t.Fatalf("program not saved with dragged profile: %+v", state.Config.Bindings)
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("binding did not complete")
@@ -292,6 +427,7 @@ func TestObsidianViewsOffscreen(t *testing.T) {
 			before := hub.Clone(u.config)
 			u.layout()
 			u.renderFrame()
+			u.canvas.flushGDI() // Direct reads of bits bypass the raster entry points.
 			if got := u.canvas.bits[(20*u.width+5)*4:][:3]; !bytes.Equal(got, []byte{0x1a, 0x12, 0x0e}) {
 				t.Fatalf("missing sidebar: %v", got)
 			}
@@ -314,31 +450,52 @@ func TestObsidianViewsOffscreen(t *testing.T) {
 }
 
 func BenchmarkObsidianViews(b *testing.B) {
-	bench := func(name, view string, popup bool) {
+	bench := func(name, view, popup, brand string) {
 		b.Run(name, func(b *testing.B) {
-			runtime.LockOSThread()
-			defer runtime.UnlockOSThread()
-			u := uiFixture(view, "endgame")
-			if !u.canvas.ensure(0, u.width, u.height) {
-				b.Fatal("cannot allocate offscreen DIB")
-			}
-			defer u.canvas.destroy()
-			defer u.fonts.destroy()
-			defer releaseMouseImages()
-			u.layout()
-			if popup {
-				u.toggleDropdown("lod")
-				u.scrollPopup(-120)
-			}
-			u.renderFrame() // exclude font/asset warm-up
-			b.ReportAllocs()
-			for b.Loop() {
-				u.renderFrame()
+			for _, rebuild := range []bool{false, true} {
+				mode := "render"
+				if rebuild {
+					mode = "layout+render"
+				}
+				b.Run(mode, func(b *testing.B) {
+					runtime.LockOSThread()
+					defer runtime.UnlockOSThread()
+					u := uiFixture(view, brand)
+					if popup == "header:profile" {
+						for i := range 8 {
+							u.config.Profiles = append(u.config.Profiles, hub.Profile{ID: fmt.Sprint(i), Name: fmt.Sprintf("Profile %d", i)})
+						}
+					}
+					if !u.canvas.ensure(0, u.width, u.height) {
+						b.Fatal("cannot allocate offscreen DIB")
+					}
+					defer u.fonts.destroy()
+					defer u.canvas.destroy()
+					defer releaseMouseImages()
+					u.layout()
+					if popup != "" {
+						u.toggleDropdown(popup)
+						u.scrollPopup(-120)
+					}
+					u.renderFrame() // exclude font/asset warm-up
+					b.ReportAllocs()
+					for b.Loop() {
+						if rebuild {
+							u.layout()
+						}
+						u.renderFrame()
+					}
+				})
 			}
 		})
 	}
 	for _, page := range uiPages {
-		bench(page.id, page.id, false)
+		bench(page.id, page.id, "", "endgame")
 	}
-	bench("lod-popup-scrolled", "parameters", true)
+	bench("lod-popup-scrolled", "parameters", "lod", "endgame")
+	bench("profile-popup-scrolled", "parameters", "header:profile", "endgame")
+	for _, brand := range []string{"lamzu", "vaxee"} {
+		bench(brand+"-performance", "performance", "", brand)
+		bench(brand+"-parameters", "parameters", "", brand)
+	}
 }

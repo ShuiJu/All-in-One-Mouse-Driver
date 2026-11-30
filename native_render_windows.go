@@ -29,9 +29,25 @@ var (
 	gdiTextColor  = gdi.NewProc("SetTextColor")
 )
 
+const (
+	dpiAwarenessPerMonitorV2   = ^uintptr(3) // DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 (-4)
+	dtVCenter                  = 0x0004
+	dtSingleLine               = 0x0020
+	dtCalcRect                 = 0x0400
+	dtNoPrefix                 = 0x0800
+	dtEndEllipsis              = 0x8000
+	dtModifyString             = 0x10000
+	srcCopy                    = 0x00CC0020
+	dwmaUseImmersiveDarkMode   = 20
+	dwmaWindowCornerPreference = 33
+	dwmaBorderColor            = 34
+	dwmaCaptionColor           = 35
+	dwmwcpRound                = 2
+)
+
 func enableModernDPI() {
 	if winSetDPIContext.Find() == nil {
-		if ok, _, _ := winSetDPIContext.Call(^uintptr(3)); ok != 0 {
+		if ok, _, _ := winSetDPIContext.Call(dpiAwarenessPerMonitorV2); ok != 0 {
 			return
 		}
 	}
@@ -45,10 +61,10 @@ func applyDarkWindowChrome(hwnd uintptr, captionRGB, borderRGB uint32) {
 		return
 	}
 	for _, a := range [...]struct{ id, value uint32 }{
-		{20, 1}, // immersive dark mode
-		{33, 2}, // rounded corners
-		{34, uint32(rgb(int(borderRGB)))},
-		{35, uint32(rgb(int(captionRGB)))},
+		{dwmaUseImmersiveDarkMode, 1},
+		{dwmaWindowCornerPreference, dwmwcpRound},
+		{dwmaBorderColor, uint32(rgb(int(borderRGB)))},
+		{dwmaCaptionColor, uint32(rgb(int(captionRGB)))},
 	} {
 		winDwmAttribute.Call(hwnd, uintptr(a.id), uintptr(unsafe.Pointer(&a.value)), 4)
 	}
@@ -94,6 +110,7 @@ type renderCanvas struct {
 	w, h            int
 	dc, bmp, oldBmp uintptr
 	bits            []byte
+	gdiDirty        bool
 }
 
 func newMemoryCanvas(w, h int) *renderCanvas {
@@ -142,13 +159,16 @@ func (c *renderCanvas) blit(dstDC uintptr, x, y, w, h int) {
 	if c.dc == 0 || dstDC == 0 || w <= 0 || h <= 0 {
 		return
 	}
-	gdiBitBlt.Call(dstDC, uintptr(x), uintptr(y), uintptr(min(w, c.w)), uintptr(min(h, c.h)), c.dc, 0, 0, 0x00CC0020) // SRCCOPY
+	gdiBitBlt.Call(dstDC, uintptr(x), uintptr(y), uintptr(min(w, c.w)), uintptr(min(h, c.h)), c.dc, 0, 0, srcCopy)
+	// A batched read of the source must finish before the CPU can change it.
+	c.gdiDirty = true
 }
 
-// Flush on the owner thread before touching bits after GDI writes or reads.
+// Synchronize pending GDI access on the owner thread before the CPU touches bits.
 func (c *renderCanvas) flushGDI() {
-	if c.dc != 0 {
+	if c.gdiDirty {
 		syscall.SyscallN(gdiFlush.Addr())
+		c.gdiDirty = false
 	}
 }
 
@@ -159,6 +179,10 @@ func (c *renderCanvas) blitPremulBGRA(dstX, dstY, sw, sh int, src []byte, opacit
 	}
 	x0, x1 := rasterClipExtent(dstX, sw, c.w)
 	y0, y1 := rasterClipExtent(dstY, sh, c.h)
+	if x0 >= x1 || y0 >= y1 {
+		return
+	}
+	c.flushGDI()
 	rowBytes := (x1 - x0) * 4
 	op := uint32(opacity)
 	for y := y0; y < y1; y++ {
@@ -236,10 +260,12 @@ func (c *renderCanvas) drawText(fonts *fontCache, s string, x, y, w, h, pixels, 
 	if c.dc == 0 || fonts == nil || s == "" || w <= 0 || h <= 0 {
 		return
 	}
-	// ClearType renders against the RGB already in the DIB. Flush its writes
-	// before the caller can resume drawing into bits.
+	// ClearType renders against the RGB already in the DIB. Leave pending
+	// GDI work batched until the next software drawing operation needs bits.
 	drawNativeText(c.dc, fonts.get(pixels, weight, mono), s, rect{int32(x), int32(y), int32(x + w), int32(y + h)}, color, flags)
-	c.flushGDI()
+	if flags&dtCalcRect == 0 {
+		c.gdiDirty = true
+	}
 }
 
 // With DT_CALCRECT, return the measured width without painting into the DIB.
@@ -273,14 +299,16 @@ func drawNativeText(dc, font uintptr, s string, area rect, color uint32, flags u
 			defer syscall.SyscallN(gdiSelect.Addr(), dc, old)
 		}
 	}
-	if flags&0x400 != 0 { // DT_CALCRECT
-		syscall.SyscallN(winDrawText.Addr(), dc, uintptr(unsafe.Pointer(&text[0])), uintptr(len(text)), uintptr(unsafe.Pointer(&area)), flags|0x800)
+	drawText := winDrawText.Addr()
+	// Do not let DrawTextW extend the buffer in either mode.
+	flags = (flags &^ dtModifyString) | dtNoPrefix
+	if flags&dtCalcRect != 0 {
+		syscall.SyscallN(drawText, dc, uintptr(unsafe.Pointer(&text[0])), uintptr(len(text)), uintptr(unsafe.Pointer(&area)), flags)
 		return int(area.R - area.L)
 	}
 	oldMode, _, _ := syscall.SyscallN(gdiSetBkMode.Addr(), dc, 1) // TRANSPARENT
 	oldColor, _, _ := syscall.SyscallN(gdiTextColor.Addr(), dc, rgb(int(color)))
-	// DT_NOPREFIX; reject DT_MODIFYSTRING since the UTF-16 buffer has no spare space.
-	syscall.SyscallN(winDrawText.Addr(), dc, uintptr(unsafe.Pointer(&text[0])), uintptr(len(text)), uintptr(unsafe.Pointer(&area)), (flags&^0x10000)|0x800)
+	syscall.SyscallN(drawText, dc, uintptr(unsafe.Pointer(&text[0])), uintptr(len(text)), uintptr(unsafe.Pointer(&area)), flags)
 	if oldColor != 0xffffffff {
 		syscall.SyscallN(gdiTextColor.Addr(), dc, oldColor)
 	}

@@ -34,8 +34,6 @@ public static class MouseHubQACapture {
     [DllImport("user32.dll")]
     public static extern bool GetWindowRect(IntPtr window, out Rect rect);
     [DllImport("user32.dll")]
-    public static extern bool GetClientRect(IntPtr window, out Rect rect);
-    [DllImport("user32.dll")]
     public static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")]
     public static extern bool SetForegroundWindow(IntPtr window);
@@ -68,25 +66,16 @@ public static class MouseHubQACapture {
 '@
 }
 
-function Send-QAMessage([uint32]$Message, [uint32]$WParam = 0, [int]$LParam = 0) {
+function Send-QAMessage([uint32]$Message, [uint32]$WParam = 0, [int]$LParam = 0, [switch]$RequireAck) {
     $result = [UIntPtr]::Zero
     # SMTO_ABORTIFHUNG | SMTO_ERRORONEXIT; zero is a send failure, not the app's reply.
     if ([MouseHubQACapture]::SendMessageTimeoutW($window, $Message, [UIntPtr]::new($WParam),
             [IntPtr]::new($LParam), 0x22, 3000, [ref]$result) -eq [IntPtr]::Zero) {
         throw ('QA message 0x{0:X} failed or timed out.' -f $Message)
     }
-}
-
-function Invoke-QAClick([int]$X, [int]$Y) {
-    $client = New-Object MouseHubQACapture+Rect
-    if (-not [MouseHubQACapture]::GetClientRect($window, [ref]$client)) {
-        throw 'Cannot read QA client bounds for a click.'
+    if ($RequireAck -and $result.ToUInt64() -ne 1) {
+        throw ('QA message 0x{0:X} rejected (wParam={1}, lParam={2}).' -f $Message, $WParam, $LParam)
     }
-    $px = [int][Math]::Floor($X * $client.Right / 1280)
-    $py = [int][Math]::Floor($Y * $client.Bottom / 800)
-    $position = ($py -shl 16) -bor $px
-    Send-QAMessage 0x0201 1 $position # WM_LBUTTONDOWN
-    Send-QAMessage 0x0202 0 $position # WM_LBUTTONUP
 }
 
 function Save-QAImage([string]$Name) {
@@ -235,54 +224,88 @@ try {
     }
     Start-Sleep -Milliseconds 1000 # Allow the isolated engine's first device update to land.
 
-    # appQAView (native_windows.go): wParam indexes uiPages, lParam=1 opens
-    # the first dropdown. Parameters registers the LOD dropdown before the shell.
+    # appQAView addresses pages and popup IDs, independent of geometry or registration order.
+    $appQAView = 0x8006
+    $appQASelect = 0x8007
+    $wmMouseWheel = 0x020A
+    $wmClose = 0x0010
+    $noPopup = 0
+    $lodPopup = 1
+    $profilePopup = 2
+    $parametersPage = 2
+    $profilesPage = 3
     $pages = @(
-        @{ Index = 0; Popup = 0; File = '00-home.png' }
-        @{ Index = 1; Popup = 0; File = '01-performance.png' }
-        @{ Index = 2; Popup = 0; File = '02-parameters.png' }
-        @{ Index = 3; Popup = 0; File = '03-profiles.png' }
-        @{ Index = 4; Popup = 0; File = '04-overview.png' }
-        @{ Index = 5; Popup = 0; File = '05-settings.png' }
-        @{ Index = 2; Popup = 1; File = '06-lod-popup.png' }
+        @{ Index = 0; Popup = $noPopup; File = '00-home.png' }
+        @{ Index = 1; Popup = $noPopup; File = '01-performance.png' }
+        @{ Index = $parametersPage; Popup = $noPopup; File = '02-parameters.png' }
+        @{ Index = $profilesPage; Popup = $noPopup; File = '03-profiles.png' }
+        @{ Index = 4; Popup = $noPopup; File = '04-overview.png' }
+        @{ Index = 5; Popup = $noPopup; File = '05-settings.png' }
+        @{ Index = $parametersPage; Popup = $lodPopup; File = '06-lod-popup.png' }
     )
     foreach ($page in $pages) {
-        Send-QAMessage 0x8006 $page.Index $page.Popup
+        Send-QAMessage $appQAView $page.Index $page.Popup -RequireAck
         Start-Sleep -Milliseconds 250
         Save-QAImage $page.File
-        if ($page.Popup) {
-            # WM_MOUSEWHEEL: signed -120 in the high word. The app scrolls
-            # the open popup without using cursor position or low-word key state.
-            Send-QAMessage 0x020A 4287102976 # 0xFF880000 (unsigned, including on PowerShell 5.1)
-            Start-Sleep -Milliseconds 250
-            Save-QAImage '07-lod-popup-scrolled.png'
-        }
     }
+    # One downward notch on the open LOD popup; the app ignores cursor position.
+    Send-QAMessage $wmMouseWheel 4287102976 # 0xFF880000: signed -120 in the high word
+    Start-Sleep -Milliseconds 250
+    Save-QAImage '07-lod-popup-scrolled.png'
 
     # Switch the edited profile using its normal dropdown. The QA-only Game
     # preset runs at 4000 Hz; no UI state is persisted or hardware accessed.
-    Send-QAMessage 0x8006 2
-    Invoke-QAClick 1020 32
-    Invoke-QAClick 1020 123
+    Send-QAMessage $appQAView $parametersPage $profilePopup -RequireAck
+    Send-QAMessage $appQASelect 1 -RequireAck # Game (zero-based fixture row)
     Start-Sleep -Milliseconds 250
     Save-QAImage '08-parameters-4000hz.png'
-    Invoke-QAClick 1020 32
-    Invoke-QAClick 1020 94
+    Send-QAMessage $appQAView $parametersPage $profilePopup -RequireAck
+    Send-QAMessage $appQASelect 0 -RequireAck # Daily
 
-    # Idle on Profiles so the visible measurement includes any native edit children.
-    Send-QAMessage 0x8006 3
+    # Sample the same Profiles page with no popup before and after the normal tray hide.
+    # Let paint/visibility changes settle before taking either idle interval.
+    Send-QAMessage $appQAView $profilesPage $noPopup -RequireAck
     Start-Sleep -Milliseconds 500
     $visibleIdle = Measure-QAIdle $true
-    Send-QAMessage 0x0010 # WM_CLOSE hides through the app's normal tray path.
+    Send-QAMessage $wmClose
     Start-Sleep -Milliseconds 500
     $hiddenIdle = Measure-QAIdle $false
+    $metricsPath = Join-Path $qaDir 'idle-metrics.json'
     [pscustomobject]@{
         Binary = $exe
         DataDirectory = $data
         Pid = $process.Id
         VisiblePage = 'profiles'
         Samples = @($visibleIdle, $hiddenIdle)
-    } | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $qaDir 'idle-metrics.json') -Encoding UTF8
+    } | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $metricsPath -Encoding UTF8
+
+    foreach ($sample in @($visibleIdle.Start, $visibleIdle.End)) {
+        if ($sample.ChildClasses -notcontains 'Edit') {
+            throw "Visible Profiles idle sample had no native EDIT child. See $metricsPath."
+        }
+    }
+    foreach ($sample in @($hiddenIdle.Start, $hiddenIdle.End)) {
+        if ($sample.ChildClasses.Count -ne 0) {
+            throw "Hidden QA window retained child windows: $($sample.ChildClasses -join ', '). See $metricsPath."
+        }
+    }
+    # Require the reduction at both ends of the idle intervals, not a transient reading.
+    $visibleGdiMin = [Math]::Min($visibleIdle.Start.GdiObjects, $visibleIdle.End.GdiObjects)
+    $hiddenGdiMax = [Math]::Max($hiddenIdle.Start.GdiObjects, $hiddenIdle.End.GdiObjects)
+    if ($hiddenGdiMax -ge $visibleGdiMin) {
+        throw "Hidden GDI objects (max $hiddenGdiMax) did not fall below visible (min $visibleGdiMin). See $metricsPath."
+    }
+    # Private commit and kernel handles should not grow when hiding. Unlike
+    # private commit, the resident working set can fluctuate with OS paging.
+    if ($hiddenIdle.End.PrivateBytes -gt $visibleIdle.End.PrivateBytes) {
+        throw "Private bytes increased after tray hide. See $metricsPath."
+    }
+    if ($hiddenIdle.End.WorkingSetBytes -gt ($visibleIdle.End.WorkingSetBytes + 1MB)) {
+        throw "Working set grew by more than 1 MiB after tray hide. See $metricsPath."
+    }
+    if ($hiddenIdle.End.ProcessHandles -gt $visibleIdle.End.ProcessHandles) {
+        throw "Process handle count increased after tray hide. See $metricsPath."
+    }
     Write-Host "QA screenshots and idle-metrics.json: $qaDir"
 } finally {
     if ($null -ne $process) {
@@ -290,7 +313,9 @@ try {
             if (-not $process.HasExited) {
                 # The retained Process object refers only to the instance we launched.
                 $process.Kill()
-                [void]$process.WaitForExit(5000)
+            }
+            if (-not $process.WaitForExit(5000)) {
+                throw "QA process $($process.Id) did not exit after termination."
             }
         } finally {
             $process.Dispose()

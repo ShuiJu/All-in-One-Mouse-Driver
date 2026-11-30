@@ -33,21 +33,49 @@ func TestNativeWin64ABI(t *testing.T) {
 	if unsafe.Sizeof(uintptr(0)) != 8 {
 		t.Skip("Win64 layout")
 	}
-	var d drawItem
-	if unsafe.Offsetof(d.Window) != 24 || unsafe.Offsetof(d.DC) != 32 || unsafe.Sizeof(d) != 64 {
-		t.Fatalf("DRAWITEMSTRUCT ABI mismatch: %d", unsafe.Sizeof(d))
-	}
 	var o openFileName
-	if unsafe.Sizeof(o) != 152 {
-		t.Fatalf("OPENFILENAMEW size %d", unsafe.Sizeof(o))
-	}
 	var ri rawInputDevice
-	if unsafe.Sizeof(ri) != 16 {
-		t.Fatalf("RAWINPUTDEVICE size %d", unsafe.Sizeof(ri))
-	}
 	var rh rawInputHeader
-	if unsafe.Sizeof(rh) != 24 {
-		t.Fatalf("RAWINPUTHEADER size %d", unsafe.Sizeof(rh))
+	var p paintStruct
+	var w winClass
+	var b bitmapInfoHeader
+	var n notifyIcon
+	for _, tc := range []struct {
+		field     string
+		got, want uintptr
+	}{
+		{"OPENFILENAMEW size", unsafe.Sizeof(o), 152},
+		{"OPENFILENAMEW.lpstrFile", unsafe.Offsetof(o.File), 48},
+		{"OPENFILENAMEW.Flags", unsafe.Offsetof(o.Flags), 96},
+		{"OPENFILENAMEW.lpfnHook", unsafe.Offsetof(o.Hook), 120},
+		{"RAWINPUTDEVICE size", unsafe.Sizeof(ri), 16},
+		{"RAWINPUTDEVICE.hwndTarget", unsafe.Offsetof(ri.Target), 8},
+		{"RAWINPUTHEADER size", unsafe.Sizeof(rh), 24},
+		{"RAWINPUTHEADER.hDevice", unsafe.Offsetof(rh.Device), 8},
+		{"RAWINPUTHEADER.wParam", unsafe.Offsetof(rh.WParam), 16},
+		{"PAINTSTRUCT size", unsafe.Sizeof(p), 72},
+		{"PAINTSTRUCT.rcPaint", unsafe.Offsetof(p.Area), 12},
+		{"PAINTSTRUCT.rgbReserved", unsafe.Offsetof(p.Reserved), 36},
+		{"WNDCLASSEXW size", unsafe.Sizeof(w), 80},
+		{"WNDCLASSEXW.lpfnWndProc", unsafe.Offsetof(w.Proc), 8},
+		{"WNDCLASSEXW.hInstance", unsafe.Offsetof(w.Instance), 24},
+		{"WNDCLASSEXW.lpszClassName", unsafe.Offsetof(w.Name), 64},
+		{"WNDCLASSEXW.hIconSm", unsafe.Offsetof(w.IconSmall), 72},
+		{"BITMAPINFOHEADER size", unsafe.Sizeof(b), 40},
+		{"BITMAPINFOHEADER.biHeight", unsafe.Offsetof(b.Height), 8},
+		{"BITMAPINFOHEADER.biBitCount", unsafe.Offsetof(b.BitCount), 14},
+		{"BITMAPINFOHEADER.biCompression", unsafe.Offsetof(b.Compression), 16},
+		{"BITMAPINFOHEADER.biClrImportant", unsafe.Offsetof(b.ClrImportant), 36},
+		{"NOTIFYICONDATAW size", unsafe.Sizeof(n), 976},
+		{"NOTIFYICONDATAW.hWnd", unsafe.Offsetof(n.Window), 8},
+		{"NOTIFYICONDATAW.szTip", unsafe.Offsetof(n.Tip), 40},
+		{"NOTIFYICONDATAW.szInfo", unsafe.Offsetof(n.Info), 304},
+		{"NOTIFYICONDATAW.guidItem", unsafe.Offsetof(n.GUID), 952},
+		{"NOTIFYICONDATAW.hBalloonIcon", unsafe.Offsetof(n.BalloonIcon), 968},
+	} {
+		if tc.got != tc.want {
+			t.Errorf("%s: %d, want %d", tc.field, tc.got, tc.want)
+		}
 	}
 }
 func TestNativeBrandSceneIsolation(t *testing.T) {

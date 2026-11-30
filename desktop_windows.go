@@ -117,7 +117,7 @@ func singleInstance() bool {
 	if err == syscall.Errno(183) {
 		hwnd, _, _ := user32.NewProc("FindWindowW").Call(uintptr(unsafe.Pointer(utf(windowClassName()))), 0)
 		if hwnd != 0 {
-			user32.NewProc("PostMessageW").Call(hwnd, 0x8004, 0, 0)
+			user32.NewProc("PostMessageW").Call(hwnd, appShow, 0, 0)
 			syscall.CloseHandle(syscall.Handle(h))
 			return false
 		}
@@ -169,15 +169,24 @@ type openFileName struct {
 	FlagsEx         uint32
 }
 
+const (
+	ofnOverwritePrompt = 0x00000002
+	ofnNoChangeDir     = 0x00000008
+	ofnPathMustExist   = 0x00000800
+	ofnFileMustExist   = 0x00001000
+	ofnExplorer        = 0x00080000
+)
+
 func chooseFile(owner uintptr, save bool, title, filter, ext string) (string, error) {
 	buf := make([]uint16, 32768)
 	filter16 := utf16.Encode([]rune(filter))
-	ofn := openFileName{Owner: owner, Filter: &filter16[0], File: &buf[0], MaxFile: uint32(len(buf)), Title: utf(title), DefaultExt: utf(ext), Flags: 0x80000 | 0x8 | 0x800 | 0x1000}
+	const common = ofnExplorer | ofnNoChangeDir | ofnPathMustExist
+	ofn := openFileName{Owner: owner, Filter: &filter16[0], File: &buf[0], MaxFile: uint32(len(buf)), Title: utf(title), DefaultExt: utf(ext), Flags: common | ofnFileMustExist}
 	ofn.Size = uint32(unsafe.Sizeof(ofn))
 	name := "GetOpenFileNameW"
 	if save {
 		name = "GetSaveFileNameW"
-		ofn.Flags = 0x80000 | 0x8 | 0x800 | 0x2
+		ofn.Flags = common | ofnOverwritePrompt
 		copy(buf, utf16.Encode([]rune("MouseHub-config.json")))
 	}
 	dll := syscall.NewLazyDLL("comdlg32.dll")

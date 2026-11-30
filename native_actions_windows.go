@@ -75,7 +75,12 @@ func (u *nativeUI) endgameLODOptions() []int {
 	return endgameStandardLODOptions
 }
 
-func endgameLODLabel(lod int) string { return fmt.Sprintf("%.1f mm", float64(lod)/10) }
+func endgameLODLabel(lod int) string {
+	if lod >= 0 && lod < len(endgameLODText) && endgameLODText[lod].label != "" {
+		return endgameLODText[lod].label
+	}
+	return fmt.Sprintf("%.1f mm", float64(lod)/10)
+}
 
 func setEndgamePoll(p *hub.Parameters, poll int) {
 	p.Poll = poll

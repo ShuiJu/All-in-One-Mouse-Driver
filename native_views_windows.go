@@ -2,14 +2,37 @@ package main
 
 import "unsafe"
 
-var uiPages = [...]struct{ id, title, icon string }{
-	{"home", "设备总览", "home"},
-	{"performance", "性能调校", "perf"},
-	{"parameters", "高级参数", "tune"},
-	{"profiles", "配置与联动", "profiles"},
-	{"overview", "设备信息", "info"},
-	{"settings", "系统设置", "settings"},
+var uiPages = [...]struct{ id, hitID, title, icon string }{
+	{"home", "nav:home", "设备总览", "home"},
+	{"performance", "nav:performance", "性能调校", "perf"},
+	{"parameters", "nav:parameters", "高级参数", "tune"},
+	{"profiles", "nav:profiles", "配置与联动", "profiles"},
+	{"overview", "nav:overview", "设备信息", "info"},
+	{"settings", "nav:settings", "系统设置", "settings"},
 }
+
+// Text derived from the model is refreshed with the hit tree. Pointer-only
+// repaints reuse it, while hover, popup scroll and EDIT feedback stay live.
+type uiSceneText struct {
+	profileTrigger                string
+	activeProfile, conflictNotice string
+	deviceTitle, identityTitle    string
+	deviceBattery, batteryPercent string
+	deviceCount, devicePages      string
+	homeSummary                   [3]string
+	lodTrigger                    string
+	devices                       [devicesPerPage]uiDeviceText
+	profileCount, programCount    string
+	profilePages, programPages    string
+	profiles                      [5]uiProfileText
+	programs                      [8]uiProgramText
+	tuningSummary                 []string
+	inputs                        [uiEditCount]string
+}
+
+type uiDeviceText struct{ id, name, identity, battery string }
+type uiProfileText struct{ id, bound string }
+type uiProgramText struct{ id, deleteID, initial string }
 
 func isDeviceView(view string) bool {
 	return view == "performance" || view == "parameters" || view == "overview"
@@ -33,6 +56,10 @@ func (u *nativeUI) layout() {
 		u.view = "home"
 		u.menuID = ""
 	}
+	if u.view == "home" {
+		u.selectHomeDevice()
+	}
+	u.text = uiSceneText{}
 	clear(u.hits)
 	clear(u.dropdowns)
 	clear(u.editSpecs)
@@ -40,6 +67,8 @@ func (u *nativeUI) layout() {
 	u.building = true
 	u.scene()
 	u.building = false
+	u.text.activeProfile = u.activeProfileName()
+	u.text.conflictNotice = u.conflictNotice()
 	if u.menuID != "" && u.activeDropdown() == nil {
 		u.menuID = ""
 	}
@@ -63,7 +92,7 @@ func (u *nativeUI) paint(hwnd uintptr) {
 		return
 	}
 	if !u.canvas.ensure(dc, u.width, u.height) {
-		brush, _, _ := gdiStock.Call(18)
+		brush, _, _ := gdiStock.Call(dcBrush)
 		gdiSetBrushColor.Call(dc, rgb(int(uiBG)))
 		winFillRect.Call(dc, uintptr(unsafe.Pointer(&ps.Area)), brush)
 		return
@@ -75,7 +104,6 @@ func (u *nativeUI) paint(hwnd uintptr) {
 var winFillRect = user32.NewProc("FillRect")
 
 func (u *nativeUI) renderFrame() {
-	u.canvas.flushGDI()
 	u.canvas.clear(uiBG)
 	u.scene()
 	u.paintPopup()
@@ -83,12 +111,7 @@ func (u *nativeUI) renderFrame() {
 }
 
 func (u *nativeUI) scene() {
-	// On the build pass, content registers page-specific dropdowns first (LOD
-	// is therefore the screenshot target in Advanced). The shell's hit boxes
-	// don't overlap any work area controls.
-	if !u.building {
-		u.paintShell()
-	}
+	u.paintShell()
 	switch u.view {
 	case "performance":
 		u.viewPerformance()
@@ -103,9 +126,6 @@ func (u *nativeUI) scene() {
 	default:
 		u.viewHome()
 	}
-	if u.building {
-		u.paintShell()
-	}
 }
 
 func (u *nativeUI) paintShell() {
@@ -118,11 +138,13 @@ func (u *nativeUI) paintShell() {
 	u.label("Mouse Hub", 71, 22, 142, 28, 18, uiBold, uiText, 0)
 	u.label("原生低开销驱动面板", 71, 50, 142, 16, 11, 400, uiMuted, 0)
 	for i, page := range uiPages[:5] {
-		u.navItem(page.id, page.title, page.icon, 96+i*48, 42)
+		u.navItem(page.id, page.hitID, page.title, page.icon, 96+i*48, 42)
 	}
 
 	const activeID = "nav:active-profile"
-	u.hit(activeID, 14, 608, 200, 66, func() { u.navigate("profiles") })
+	if u.building {
+		u.hit(activeID, 14, 608, 200, 66, func() { u.navigate("profiles") })
+	}
 	fill, border := uiSub, uiBorder
 	if u.hot(activeID) {
 		fill, border = u.surface(activeID, false, true)
@@ -134,9 +156,10 @@ func (u *nativeUI) paintShell() {
 	}
 	u.dot(30, 627, 4, color)
 	u.label(status, 42, 615, 158, 23, 12, 600, color, 0)
-	u.label(u.activeProfileName(), 26, 640, 175, 24, 14, 600, uiText, 0)
+	u.label(u.text.activeProfile, 26, 640, 175, 24, 14, 600, uiText, 0)
 	u.rectFill(14, 688, 200, 1, uiDivider)
-	u.navItem("settings", "系统设置", "settings", 698, 40)
+	page := uiPages[5]
+	u.navItem(page.id, page.hitID, page.title, page.icon, 698, 40)
 	if u.building && !u.busy {
 		u.hit("nav:quit", 14, 746, 200, 38, u.quit)
 	}
@@ -150,8 +173,7 @@ func (u *nativeUI) paintShell() {
 	u.contextBar()
 }
 
-func (u *nativeUI) navItem(view, title, icon string, y, h int) {
-	id := "nav:" + view
+func (u *nativeUI) navItem(view, id, title, icon string, y, h int) {
 	active := u.view == view
 	enabled := !isDeviceView(view) || u.selectedDevice() != nil
 	color, iconColor, weight := uiMuted, uiMuted, 600
@@ -199,15 +221,22 @@ func (u *nativeUI) activeProfileName() string {
 	return "默认配置"
 }
 
-func (u *nativeUI) headerNotice() (string, uint32, uint32) {
+func (u *nativeUI) conflictNotice() string {
 	for _, brand := range [...]string{"lamzu", "vaxee", "endgame"} {
 		if u.state.Conflicts[brand] {
 			s := brandDisplayName(brand) + " 工具正在运行 · 设备控制已暂停"
 			if u.busy {
 				s += " · " + u.note
 			}
-			return s, uiRed, uiRedBG
+			return s
 		}
+	}
+	return ""
+}
+
+func (u *nativeUI) headerNotice() (string, uint32, uint32) {
+	if s := u.text.conflictNotice; s != "" {
+		return s, uiRed, uiRedBG
 	}
 	if u.noteError {
 		return u.note, uiRed, uiRedBG
@@ -246,38 +275,41 @@ func (u *nativeUI) contextBar() {
 			name = "保存名称"
 		}
 		right -= 116
-		u.button("header:save", name, "", right, 13, 116, 38, uiPrimary, !u.busy, u.save)
+		if u.building && !u.busy {
+			u.hit("header:save", right, 13, 116, 38, u.save)
+		}
+		u.button("header:save", name, "", right, 13, 116, 38, uiPrimary, !u.busy)
 		if u.view != "overview" {
 			right -= 194
-			index := 0
-			for i := range u.config.Profiles {
-				if u.config.Profiles[i].ID == u.editingProfile {
-					index = i
-					break
+			const id = "header:profile"
+			if u.building {
+				u.text.profileTrigger = "编辑：" + u.profile().Name
+				if !u.busy {
+					index := 0
+					for i := range u.config.Profiles {
+						if u.config.Profiles[i].ID == u.editingProfile {
+							index = i
+							break
+						}
+					}
+					u.registerDropdown(id, right, 13, 184, 38, len(u.config.Profiles), index,
+						func(i int) string { return u.config.Profiles[i].Name }, u.chooseEditingProfile)
 				}
 			}
-			count := len(u.config.Profiles)
-			name = "编辑：" + u.profile().Name
-			if u.busy {
-				count = 0
-			}
-			u.dropdown("header:profile", name, right, 13, 184, 38, count, index,
-				func(i int) string { return u.config.Profiles[i].Name },
-				func(i int) {
-					if u.busy || !u.validEdits() || i < 0 || i >= len(u.config.Profiles) {
-						return
-					}
-					u.editingProfile = u.config.Profiles[i].ID
-					u.layout()
-				})
+			u.dropdown(id, u.text.profileTrigger, right, 13, 184, 38, !u.busy)
 		}
-		if !u.building {
+		if u.building {
+			u.text.deviceTitle = u.displayName(*d)
+		} else {
 			const x = 395
-			device := u.displayName(*d)
+			device := u.text.deviceTitle
 			w := min(260, max(72, u.labelWidth(device, uiSmall, 600)+24))
 			u.chip(device, x, 18, w, 28, uiMuted, uiSub)
 			noticeLeft = x + w + 12
 		}
+	}
+	if u.building && u.view == "overview" && d == nil {
+		u.text.deviceTitle = "设备未连接"
 	}
 	if !u.building {
 		if note, fg, bg := u.headerNotice(); note != "" {
@@ -285,6 +317,14 @@ func (u *nativeUI) contextBar() {
 			u.chip(note, right-w-10, 18, w, 28, fg, bg)
 		}
 	}
+}
+
+func (u *nativeUI) chooseEditingProfile(i int) {
+	if u.busy || !u.validEdits() || i < 0 || i >= len(u.config.Profiles) {
+		return
+	}
+	u.editingProfile = u.config.Profiles[i].ID
+	u.layout()
 }
 
 func (u *nativeUI) paintPopup() {
