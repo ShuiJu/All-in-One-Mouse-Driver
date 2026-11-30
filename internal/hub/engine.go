@@ -188,6 +188,19 @@ func NewEngine(path string, hw Hardware, fg func() (string, error), conflicts fu
 func (e *Engine) Snapshot() State {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	return e.snapshotLocked()
+}
+
+// TrySnapshot keeps UI message dispatch responsive while device I/O holds mu.
+func (e *Engine) TrySnapshot() (State, bool) {
+	if !e.mu.TryLock() {
+		return State{}, false
+	}
+	defer e.mu.Unlock()
+	return e.snapshotLocked(), true
+}
+
+func (e *Engine) snapshotLocked() State {
 	s := e.state
 	s.Config = Clone(s.Config)
 	s.Devices = append([]Device{}, s.Devices...)

@@ -1,60 +1,299 @@
+[CmdletBinding()]
+param(
+    [ValidateRange(1, 60)]
+    [int]$SampleSeconds = 5
+)
+
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
-if (-not $root) { $root = (Get-Location).Path }
-# When script lives in build/, root is repo; when called from repo, PSScriptRoot may be build
-Set-Location H:\CodeFromGithub\All-in-One-Mouse-Driver
-New-Item -ItemType Directory -Force -Path build\ui-qa2 | Out-Null
-
-# Kill previous QA instance if any
-Get-Process MouseHub -ErrorAction SilentlyContinue | Where-Object { $_.Path -like '*All-in-One-Mouse-Driver*' } | Stop-Process -Force -ErrorAction SilentlyContinue
-Start-Sleep -Milliseconds 400
-
-Start-Process -FilePath .\build\MouseHub.exe -ArgumentList '--qa','--data','build\ui-qa2'
-Start-Sleep -Seconds 2
+$exe = Join-Path $root 'build\MouseHub.exe'
+$qaDir = Join-Path $root 'build\qa-phase3'
+if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) {
+    throw "Build MouseHub first: $exe"
+}
 
 Add-Type -AssemblyName System.Drawing
-Add-Type @"
+if (-not ('MouseHubQACapture' -as [type])) {
+    Add-Type -TypeDefinition @'
 using System;
+using System.Collections.Generic;
 using System.Runtime.InteropServices;
-public class Win32Cap {
-  [StructLayout(LayoutKind.Sequential)]
-  public struct RECT { public int Left, Top, Right, Bottom; }
-  [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hWnd, out RECT rect);
-  [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
-  [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
-}
-"@
+using System.Text;
 
-$proc = Get-Process MouseHub | Where-Object { $_.MainWindowHandle -ne 0 } | Select-Object -First 1
-if (-not $proc) {
-  Write-Host 'No MouseHub window found'
-  Get-Process MouseHub -ErrorAction SilentlyContinue | Format-Table Id, MainWindowTitle, Path
-  exit 1
-}
-Write-Host "PID=$($proc.Id) Title='$($proc.MainWindowTitle)'"
-[Win32Cap]::ShowWindow($proc.MainWindowHandle, 9) | Out-Null
-[Win32Cap]::SetForegroundWindow($proc.MainWindowHandle) | Out-Null
-Start-Sleep -Milliseconds 500
+public static class MouseHubQACapture {
+    [StructLayout(LayoutKind.Sequential)]
+    public struct Rect { public int Left, Top, Right, Bottom; }
 
-$r = New-Object Win32Cap+RECT
-[Win32Cap]::GetWindowRect($proc.MainWindowHandle, [ref]$r) | Out-Null
-$w = $r.Right - $r.Left
-$h = $r.Bottom - $r.Top
-Write-Host "Window: $($r.Left),$($r.Top) ${w}x${h}"
-$bmp = New-Object System.Drawing.Bitmap $w, $h
-$g = [System.Drawing.Graphics]::FromImage($bmp)
-$g.CopyFromScreen($r.Left, $r.Top, 0, 0, $bmp.Size)
-$g.Dispose()
-$out = Join-Path (Get-Location) 'build\ui-qa2\home.png'
-$bmp.Save($out, [System.Drawing.Imaging.ImageFormat]::Png)
-$bmp.Dispose()
-Write-Host "Saved $out"
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern IntPtr FindWindow(string className, string title);
+    public static IntPtr FindByClass(string className) { return FindWindow(className, null); }
+    [DllImport("user32.dll")]
+    public static extern uint GetWindowThreadProcessId(IntPtr window, out uint pid);
+    [DllImport("user32.dll")]
+    public static extern bool IsWindowVisible(IntPtr window);
+    [DllImport("user32.dll")]
+    public static extern bool GetWindowRect(IntPtr window, out Rect rect);
+    [DllImport("user32.dll")]
+    public static extern bool GetClientRect(IntPtr window, out Rect rect);
+    [DllImport("user32.dll")]
+    public static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")]
+    public static extern bool SetForegroundWindow(IntPtr window);
+    [DllImport("user32.dll")]
+    public static extern bool SetProcessDPIAware();
+    [DllImport("user32.dll")]
+    public static extern bool PrintWindow(IntPtr window, IntPtr dc, uint flags);
+    [DllImport("user32.dll")]
+    public static extern uint GetGuiResources(IntPtr process, uint kind);
+    [DllImport("user32.dll", SetLastError = true)]
+    public static extern IntPtr SendMessageTimeoutW(IntPtr window, uint message,
+        UIntPtr wParam, IntPtr lParam, uint flags, uint timeout, out UIntPtr result);
+    private delegate bool EnumWindow(IntPtr window, IntPtr param);
+    [DllImport("user32.dll")]
+    private static extern bool EnumChildWindows(IntPtr window, EnumWindow callback, IntPtr param);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern int GetClassName(IntPtr window, StringBuilder name, int capacity);
 
-if (Test-Path build\ui-qa2\config.json) {
-  Write-Host '--- config.json ---'
-  Get-Content build\ui-qa2\config.json
+    public static string[] ChildClasses(IntPtr window) {
+        var classes = new List<string>();
+        EnumChildWindows(window, delegate (IntPtr child, IntPtr unused) {
+            var name = new StringBuilder(256);
+            if (GetClassName(child, name, name.Capacity) > 0) classes.Add(name.ToString());
+            return true;
+        }, IntPtr.Zero);
+        classes.Sort(StringComparer.Ordinal);
+        return classes.ToArray();
+    }
 }
-if (Test-Path build\ui-qa2\mousehub.log) {
-  Write-Host '--- log ---'
-  Get-Content build\ui-qa2\mousehub.log | Select-Object -Last 20
+'@
+}
+
+function Send-QAMessage([uint32]$Message, [uint32]$WParam = 0, [int]$LParam = 0) {
+    $result = [UIntPtr]::Zero
+    # SMTO_ABORTIFHUNG | SMTO_ERRORONEXIT; zero is a send failure, not the app's reply.
+    if ([MouseHubQACapture]::SendMessageTimeoutW($window, $Message, [UIntPtr]::new($WParam),
+            [IntPtr]::new($LParam), 0x22, 3000, [ref]$result) -eq [IntPtr]::Zero) {
+        throw ('QA message 0x{0:X} failed or timed out.' -f $Message)
+    }
+}
+
+function Invoke-QAClick([int]$X, [int]$Y) {
+    $client = New-Object MouseHubQACapture+Rect
+    if (-not [MouseHubQACapture]::GetClientRect($window, [ref]$client)) {
+        throw 'Cannot read QA client bounds for a click.'
+    }
+    $px = [int][Math]::Floor($X * $client.Right / 1280)
+    $py = [int][Math]::Floor($Y * $client.Bottom / 800)
+    $position = ($py -shl 16) -bor $px
+    Send-QAMessage 0x0201 1 $position # WM_LBUTTONDOWN
+    Send-QAMessage 0x0202 0 $position # WM_LBUTTONUP
+}
+
+function Save-QAImage([string]$Name) {
+    $rect = New-Object MouseHubQACapture+Rect
+    if (-not [MouseHubQACapture]::GetWindowRect($window, [ref]$rect)) {
+        throw "Cannot read the QA window bounds for $Name."
+    }
+    $width = $rect.Right - $rect.Left
+    $height = $rect.Bottom - $rect.Top
+    $bitmap = [System.Drawing.Bitmap]::new($width, $height, [System.Drawing.Imaging.PixelFormat]::Format24bppRgb)
+    try {
+        $graphics = [System.Drawing.Graphics]::FromImage($bitmap)
+        try {
+            $sentinel = [System.Drawing.Color]::Magenta
+            $graphics.Clear($sentinel)
+            $dc = $graphics.GetHdc()
+            try {
+                # PW_RENDERFULLCONTENT captures the composed native canvas and EDIT children.
+                $printed = [MouseHubQACapture]::PrintWindow($window, $dc, 2)
+            } finally {
+                $graphics.ReleaseHdc($dc)
+            }
+            # A blank bitmap is not evidence, even if PrintWindow reported success.
+            $center = $bitmap.GetPixel([int]($width / 2), [int]($height / 2))
+            $quarter = $bitmap.GetPixel([int]($width / 4), [int]($height / 4))
+            $flatBlank = $center.ToArgb() -eq $quarter.ToArgb() -and
+                ($center.ToArgb() -eq $sentinel.ToArgb() -or
+                 ($center.R -eq 0 -and $center.G -eq 0 -and $center.B -eq 0))
+            if (-not $printed -or $flatBlank) {
+                [MouseHubQACapture]::SetForegroundWindow($window) | Out-Null
+                Start-Sleep -Milliseconds 200
+                if ([MouseHubQACapture]::GetForegroundWindow() -ne $window) {
+                    throw "PrintWindow failed for $Name and the QA window could not be brought to the foreground."
+                }
+                Write-Warning "PrintWindow failed for $Name; using the foreground QA window."
+                $graphics.CopyFromScreen($rect.Left, $rect.Top, 0, 0, $bitmap.Size)
+            }
+        } finally {
+            $graphics.Dispose()
+        }
+        $bitmap.Save((Join-Path $qaDir $Name), [System.Drawing.Imaging.ImageFormat]::Png)
+        Write-Host "Saved $Name"
+    } finally {
+        $bitmap.Dispose()
+    }
+}
+
+function Get-QASnapshot {
+    $process.Refresh()
+    [pscustomobject]@{
+        CpuMs = $process.TotalProcessorTime.TotalMilliseconds
+        WorkingSetBytes = $process.WorkingSet64
+        PrivateBytes = $process.PrivateMemorySize64
+        ProcessHandles = $process.HandleCount
+        GdiObjects = [MouseHubQACapture]::GetGuiResources($process.Handle, 0)
+        UserObjects = [MouseHubQACapture]::GetGuiResources($process.Handle, 1)
+        ChildClasses = @([MouseHubQACapture]::ChildClasses($window))
+    }
+}
+
+function Measure-QAIdle([bool]$Visible) {
+    if ([MouseHubQACapture]::IsWindowVisible($window) -ne $Visible) {
+        throw "QA window visibility did not match the requested idle state: $Visible."
+    }
+    $start = Get-QASnapshot
+    $timer = [System.Diagnostics.Stopwatch]::StartNew()
+    Start-Sleep -Seconds $SampleSeconds
+    $end = Get-QASnapshot
+    $timer.Stop()
+    if ([MouseHubQACapture]::IsWindowVisible($window) -ne $Visible) {
+        throw 'QA window visibility changed during idle sampling.'
+    }
+    $cpuMs = $end.CpuMs - $start.CpuMs
+    [pscustomobject]@{
+        Visible = $Visible
+        ElapsedMs = $timer.Elapsed.TotalMilliseconds
+        CpuMs = $cpuMs
+        CpuPercentOfOneLogicalCore = [Math]::Round(100 * $cpuMs / $timer.Elapsed.TotalMilliseconds, 3)
+        Start = $start
+        End = $end
+    }
+}
+
+# Use a desktop session (no clicking or global input injection). DPI-aware bounds
+# also keep the screen-copy fallback in physical pixels on scaled displays.
+[MouseHubQACapture]::SetProcessDPIAware() | Out-Null
+$qaClass = 'MouseHub.Native.QA.Window'
+if ([MouseHubQACapture]::FindByClass($qaClass) -ne [IntPtr]::Zero) {
+    throw 'A MouseHub QA window is already open. Close that QA instance before capturing.'
+}
+
+[void][IO.Directory]::CreateDirectory($qaDir)
+# A fresh data directory avoids reusing a previous run's config, UI state or log.
+$data = Join-Path $qaDir ('data-' + [Guid]::NewGuid().ToString('N'))
+[void][IO.Directory]::CreateDirectory($data)
+# internal/hub/config.go DefaultConfig: daily/game, with three QA-only bindings.
+# Keep this fixture ASCII for Windows PowerShell 5.1 and write JSON without a BOM.
+$config = @'
+{
+  "version": 2,
+  "active": "daily",
+  "autoEnabled": true,
+  "intervalMS": 1000,
+  "profiles": [
+    { "id": "daily", "name": "\u65e5\u5e38\u914d\u7f6e", "settings": {
+      "lamzu": { "mode": "office", "poll": 1000, "sleep": 30 },
+      "vaxee": { "mode": "standard", "poll": 1000, "trajectory": "stable" },
+      "endgame": { "mode": "standard", "poll": 1000, "lod": 10, "powerSaving": 1, "deepSleep": 2 }
+    } },
+    { "id": "game", "name": "\u6e38\u620f\u914d\u7f6e", "settings": {
+      "lamzu": { "mode": "20000fps", "poll": 2000, "sleep": 600 },
+      "vaxee": { "mode": "competitive", "poll": 1000, "trajectory": "smooth" },
+      "endgame": { "mode": "competitive", "poll": 4000, "lod": 10, "deepSleep": 3 }
+    } }
+  ],
+  "bindings": [
+    { "process": "cs2.exe", "profileID": "game" },
+    { "process": "valorant.exe", "profileID": "game" },
+    { "process": "apex.exe", "profileID": "daily" }
+  ]
+}
+'@
+[IO.File]::WriteAllText((Join-Path $data 'config.json'), $config)
+
+$process = $null
+try {
+    # Start-Process joins ArgumentList into a command line; quote the absolute data path.
+    $process = Start-Process -FilePath $exe -ArgumentList ('--qa --data "{0}"' -f $data) `
+        -WorkingDirectory $data -PassThru
+    $window = [IntPtr]::Zero
+    $startup = [System.Diagnostics.Stopwatch]::StartNew()
+    while ($startup.Elapsed.TotalSeconds -lt 15 -and -not $process.HasExited) {
+        $candidate = [MouseHubQACapture]::FindByClass($qaClass)
+        [uint32]$ownerPid = 0
+        if ($candidate -ne [IntPtr]::Zero) {
+            [void][MouseHubQACapture]::GetWindowThreadProcessId($candidate, [ref]$ownerPid)
+            if ($ownerPid -eq $process.Id -and [MouseHubQACapture]::IsWindowVisible($candidate)) {
+                $window = $candidate
+                break
+            }
+        }
+        Start-Sleep -Milliseconds 100
+    }
+    if ($window -eq [IntPtr]::Zero) {
+        throw "No visible QA window found for launched PID $($process.Id). See $data."
+    }
+    Start-Sleep -Milliseconds 1000 # Allow the isolated engine's first device update to land.
+
+    # appQAView (native_windows.go): wParam indexes uiPages, lParam=1 opens
+    # the first dropdown. Parameters registers the LOD dropdown before the shell.
+    $pages = @(
+        @{ Index = 0; Popup = 0; File = '00-home.png' }
+        @{ Index = 1; Popup = 0; File = '01-performance.png' }
+        @{ Index = 2; Popup = 0; File = '02-parameters.png' }
+        @{ Index = 3; Popup = 0; File = '03-profiles.png' }
+        @{ Index = 4; Popup = 0; File = '04-overview.png' }
+        @{ Index = 5; Popup = 0; File = '05-settings.png' }
+        @{ Index = 2; Popup = 1; File = '06-lod-popup.png' }
+    )
+    foreach ($page in $pages) {
+        Send-QAMessage 0x8006 $page.Index $page.Popup
+        Start-Sleep -Milliseconds 250
+        Save-QAImage $page.File
+        if ($page.Popup) {
+            # WM_MOUSEWHEEL: signed -120 in the high word. The app scrolls
+            # the open popup without using cursor position or low-word key state.
+            Send-QAMessage 0x020A 4287102976 # 0xFF880000 (unsigned, including on PowerShell 5.1)
+            Start-Sleep -Milliseconds 250
+            Save-QAImage '07-lod-popup-scrolled.png'
+        }
+    }
+
+    # Switch the edited profile using its normal dropdown. The QA-only Game
+    # preset runs at 4000 Hz; no UI state is persisted or hardware accessed.
+    Send-QAMessage 0x8006 2
+    Invoke-QAClick 1020 32
+    Invoke-QAClick 1020 123
+    Start-Sleep -Milliseconds 250
+    Save-QAImage '08-parameters-4000hz.png'
+    Invoke-QAClick 1020 32
+    Invoke-QAClick 1020 94
+
+    # Idle on Profiles so the visible measurement includes any native edit children.
+    Send-QAMessage 0x8006 3
+    Start-Sleep -Milliseconds 500
+    $visibleIdle = Measure-QAIdle $true
+    Send-QAMessage 0x0010 # WM_CLOSE hides through the app's normal tray path.
+    Start-Sleep -Milliseconds 500
+    $hiddenIdle = Measure-QAIdle $false
+    [pscustomobject]@{
+        Binary = $exe
+        DataDirectory = $data
+        Pid = $process.Id
+        VisiblePage = 'profiles'
+        Samples = @($visibleIdle, $hiddenIdle)
+    } | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $qaDir 'idle-metrics.json') -Encoding UTF8
+    Write-Host "QA screenshots and idle-metrics.json: $qaDir"
+} finally {
+    if ($null -ne $process) {
+        try {
+            if (-not $process.HasExited) {
+                # The retained Process object refers only to the instance we launched.
+                $process.Kill()
+                [void]$process.WaitForExit(5000)
+            }
+        } finally {
+            $process.Dispose()
+        }
+    }
 }

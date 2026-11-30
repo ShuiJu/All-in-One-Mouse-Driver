@@ -31,6 +31,9 @@ func main() {
 	if data == "" {
 		data = filepath.Join(filepath.Dir(exe), "data")
 	}
+	if qaMode && *dataArg == "" {
+		data = filepath.Join(filepath.Dir(exe), "data-qa")
+	}
 	if *probe {
 		devices, err := (hub.WindowsHardware{}).Discover()
 		payload := map[string]any{"devices": devices, "conflicts": platform.LegacyProcesses()}

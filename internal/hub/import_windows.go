@@ -2,10 +2,14 @@ package hub
 
 import (
 	"fmt"
+	"sync/atomic"
+	"time"
+
 	"mousehub/internal/lamzu"
 	"mousehub/internal/vaxee"
-	"time"
 )
+
+var legacyImportSequence atomic.Uint64
 
 func (e *Engine) ImportLegacy(brand, path string) error {
 	c := e.Snapshot().Config
@@ -48,13 +52,31 @@ func (e *Engine) ImportLegacy(brand, path string) error {
 	}
 	base := c.Current()
 	tmp := Clone(Config{Profiles: []Profile{base, base}})
-	id := fmt.Sprintf("import-%d", time.Now().UnixNano())
+	now := time.Now().UnixNano()
+	var id string
+	for {
+		id = fmt.Sprintf("import-%s-%d-%d", brand, now, legacyImportSequence.Add(1))
+		_, dailyExists := c.Find(id + "-daily")
+		_, gameExists := c.Find(id + "-game")
+		if !dailyExists && !gameExists {
+			break
+		}
+	}
+	dailyName, gameName := brand+" 日常", brand+" 游戏"
+	names := make(map[string]bool, len(c.Profiles))
+	for _, p := range c.Profiles {
+		names[p.Name] = true
+	}
+	for n := 2; names[dailyName] || names[gameName]; n++ {
+		dailyName = fmt.Sprintf("%s 日常 (%d)", brand, n)
+		gameName = fmt.Sprintf("%s 游戏 (%d)", brand, n)
+	}
 	daily, game := tmp.Profiles[0], tmp.Profiles[1]
 	daily.ID = id + "-daily"
-	daily.Name = brand + " 日常"
+	daily.Name = dailyName
 	daily.Settings[brand] = &imported.Default
 	game.ID = id + "-game"
-	game.Name = brand + " 游戏"
+	game.Name = gameName
 	game.Settings[brand] = &imported.Game
 	c.Profiles = append(c.Profiles, daily, game)
 	c.Active = daily.ID

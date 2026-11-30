@@ -49,3 +49,28 @@ func TestLegacyImportsPreserveSourcesAndBrands(t *testing.T) {
 		t.Fatalf("round trip: %v", err)
 	}
 }
+
+func TestRepeatedLegacyImportsHaveUniqueProfiles(t *testing.T) {
+	e, _, _, _ := setup(t)
+	path := filepath.Join(t.TempDir(), "lamzu.conf")
+	if err := os.WriteFile(path, []byte("cs2.exe\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	before := len(e.Snapshot().Config.Profiles)
+	for i := range 4 {
+		if err := e.ImportLegacy("lamzu", path); err != nil {
+			t.Fatalf("import %d: %v", i, err)
+		}
+	}
+	c := e.Snapshot().Config
+	if got := len(c.Profiles) - before; got != 8 {
+		t.Fatalf("appended %d profiles, want 8", got)
+	}
+	ids, names := map[string]bool{}, map[string]bool{}
+	for _, p := range c.Profiles[before:] {
+		if ids[p.ID] || names[p.Name] {
+			t.Fatalf("duplicate profile: %q (%s)", p.Name, p.ID)
+		}
+		ids[p.ID], names[p.Name] = true, true
+	}
+}

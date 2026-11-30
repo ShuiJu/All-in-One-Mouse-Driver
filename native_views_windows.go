@@ -1,0 +1,341 @@
+package main
+
+import "unsafe"
+
+var uiPages = [...]struct{ id, title, icon string }{
+	{"home", "设备总览", "home"},
+	{"performance", "性能调校", "perf"},
+	{"parameters", "高级参数", "tune"},
+	{"profiles", "配置与联动", "profiles"},
+	{"overview", "设备信息", "info"},
+	{"settings", "系统设置", "settings"},
+}
+
+func isDeviceView(view string) bool {
+	return view == "performance" || view == "parameters" || view == "overview"
+}
+
+// Retain actionable geometry, not HWNDs. Paint can replay a scene without
+// replacing callbacks, focus, capture, or the native text input slots.
+func (u *nativeUI) layout() {
+	if (u.hwnd != 0 && !u.visible) || u.building {
+		return
+	}
+	if _, ok := u.config.Find(u.editingProfile); !ok {
+		u.editingProfile = u.config.Active
+	}
+	if d := u.selectedDevice(); d != nil {
+		u.brand = d.Brand
+	} else if len(u.state.Devices) > 0 {
+		i, _, _ := devicePageBounds(len(u.state.Devices), u.devicePage)
+		u.selected, u.brand = u.state.Devices[i].ID, u.state.Devices[i].Brand
+	} else if isDeviceView(u.view) {
+		u.view = "home"
+		u.menuID = ""
+	}
+	clear(u.hits)
+	clear(u.dropdowns)
+	clear(u.editSpecs)
+	u.hits, u.dropdowns, u.editSpecs = u.hits[:0], u.dropdowns[:0], u.editSpecs[:0]
+	u.building = true
+	u.scene()
+	u.building = false
+	if u.menuID != "" && u.activeDropdown() == nil {
+		u.menuID = ""
+	}
+	u.buildPopup()
+	u.syncEdits()
+	if u.pointerInside {
+		u.moveHover(u.pointer)
+	}
+	if u.dragging {
+		u.dropProcess = u.dropAt(u.pointer)
+	}
+	u.updateWindowTitle(u.state)
+	u.repaint()
+}
+
+func (u *nativeUI) paint(hwnd uintptr) {
+	var ps paintStruct
+	dc, _, _ := winBeginPaint.Call(hwnd, uintptr(unsafe.Pointer(&ps)))
+	defer winEndPaint.Call(hwnd, uintptr(unsafe.Pointer(&ps)))
+	if !u.visible || dc == 0 || u.width <= 0 || u.height <= 0 {
+		return
+	}
+	if !u.canvas.ensure(dc, u.width, u.height) {
+		brush, _, _ := gdiStock.Call(18)
+		gdiSetBrushColor.Call(dc, rgb(int(uiBG)))
+		winFillRect.Call(dc, uintptr(unsafe.Pointer(&ps.Area)), brush)
+		return
+	}
+	u.renderFrame()
+	u.canvas.blit(dc, 0, 0, u.width, u.height)
+}
+
+var winFillRect = user32.NewProc("FillRect")
+
+func (u *nativeUI) renderFrame() {
+	u.canvas.flushGDI()
+	u.canvas.clear(uiBG)
+	u.scene()
+	u.paintPopup()
+	u.paintDragGhost()
+}
+
+func (u *nativeUI) scene() {
+	// On the build pass, content registers page-specific dropdowns first (LOD
+	// is therefore the screenshot target in Advanced). The shell's hit boxes
+	// don't overlap any work area controls.
+	if !u.building {
+		u.paintShell()
+	}
+	switch u.view {
+	case "performance":
+		u.viewPerformance()
+	case "parameters":
+		u.viewParameters()
+	case "profiles":
+		u.viewProfiles()
+	case "overview":
+		u.viewOverview()
+	case "settings":
+		u.viewSettings()
+	default:
+		u.viewHome()
+	}
+	if u.building {
+		u.paintShell()
+	}
+}
+
+func (u *nativeUI) paintShell() {
+	u.rectFill(0, 0, 228, uiHeight, uiSide)
+	u.rectFill(227, 0, 1, uiHeight, uiDivider)
+	u.rectFill(228, 0, uiWidth-228, 64, uiTop)
+	u.rectFill(228, 63, uiWidth-228, 1, uiDivider)
+	u.grad(17, 22, 42, 42, 12, uiAccentTop, uiAccentBottom)
+	u.icon("mouse", 26, 31, 24, uiText)
+	u.label("Mouse Hub", 71, 22, 142, 28, 18, uiBold, uiText, 0)
+	u.label("原生低开销驱动面板", 71, 50, 142, 16, 11, 400, uiMuted, 0)
+	for i, page := range uiPages[:5] {
+		u.navItem(page.id, page.title, page.icon, 96+i*48, 42)
+	}
+
+	const activeID = "nav:active-profile"
+	u.hit(activeID, 14, 608, 200, 66, func() { u.navigate("profiles") })
+	fill, border := uiSub, uiBorder
+	if u.hot(activeID) {
+		fill, border = u.surface(activeID, false, true)
+	}
+	u.round(14, 608, 200, 66, 12, fill, border)
+	status, color := "自动切换运行中", uiGreen
+	if !u.state.Config.AutoEnabled {
+		status, color = "自动切换已暂停", uiAmber
+	}
+	u.dot(30, 627, 4, color)
+	u.label(status, 42, 615, 158, 23, 12, 600, color, 0)
+	u.label(u.activeProfileName(), 26, 640, 175, 24, 14, 600, uiText, 0)
+	u.rectFill(14, 688, 200, 1, uiDivider)
+	u.navItem("settings", "系统设置", "settings", 698, 40)
+	if u.building && !u.busy {
+		u.hit("nav:quit", 14, 746, 200, 38, u.quit)
+	}
+	color = uiMuted
+	if u.hot("nav:quit") {
+		u.round(14, 746, 200, 38, 10, uiRedBG, 0)
+		color = 0xF87171
+	}
+	u.icon("power", 27, 756, 18, color)
+	u.label("退出应用", 56, 746, 145, 38, 14, 600, color, 0)
+	u.contextBar()
+}
+
+func (u *nativeUI) navItem(view, title, icon string, y, h int) {
+	id := "nav:" + view
+	active := u.view == view
+	enabled := !isDeviceView(view) || u.selectedDevice() != nil
+	color, iconColor, weight := uiMuted, uiMuted, 600
+	if u.building && enabled {
+		u.hit(id, 14, y, 200, h, func() { u.navigate(view) })
+	}
+	switch {
+	case active:
+		fill := uiSelectedBG
+		if u.down(id) {
+			fill = 0x122038
+		} else if u.hot(id) {
+			fill = 0x1A3156
+		}
+		u.round(14, y, 200, h, 10, fill, 0)
+		u.round(16, y+9, 3, h-18, 2, uiAccent, 0)
+		color, iconColor, weight = uiText, uiAccentHover, uiBold
+	case !enabled:
+		color, iconColor = uiDim, uiDim
+	case u.hot(id):
+		fill, _ := u.surface(id, false, true)
+		u.round(14, y, 200, h, 10, fill, 0)
+		color, iconColor = uiText, uiText
+	}
+	u.icon(icon, 27, y+(h-18)/2, 18, iconColor)
+	u.label(title, 56, y, 145, h, 14, weight, color, 0)
+}
+
+func (u *nativeUI) activeProfileName() string {
+	c := u.state.Config
+	id := c.Active
+	if d := u.selectedDevice(); d != nil {
+		if d.Profile != "" {
+			id = d.Profile
+		} else if c.AutoEnabled && len(c.Profiles) > 0 {
+			_, id = c.Resolve(*d, u.state.Foreground)
+		}
+	}
+	if p, ok := c.Find(id); ok {
+		return p.Name
+	}
+	if p, ok := c.Find(c.Active); ok {
+		return p.Name
+	}
+	return "默认配置"
+}
+
+func (u *nativeUI) headerNotice() (string, uint32, uint32) {
+	for _, brand := range [...]string{"lamzu", "vaxee", "endgame"} {
+		if u.state.Conflicts[brand] {
+			s := brandDisplayName(brand) + " 工具正在运行 · 设备控制已暂停"
+			if u.busy {
+				s += " · " + u.note
+			}
+			return s, uiRed, uiRedBG
+		}
+	}
+	if u.noteError {
+		return u.note, uiRed, uiRedBG
+	}
+	if u.busy {
+		return u.note, uiAmber, uiAmberBG
+	}
+	if u.state.Error != "" {
+		return u.state.Error, uiAmber, uiAmberBG
+	}
+	if u.state.CaptureUntil > 0 && u.view == "profiles" {
+		return "正在等待捕获前台程序…", uiAmber, uiAmberBG
+	}
+	if u.note != "" {
+		return u.note, uiGreen, uiGreenBG
+	}
+	if u.dirty {
+		return "● 未保存", uiAmber, uiAmberBG
+	}
+	return "", 0, 0
+}
+
+func (u *nativeUI) contextBar() {
+	for _, page := range uiPages {
+		if page.id == u.view {
+			u.label(page.title, 256, 0, 130, 64, 18, uiBold, uiText, 0)
+			break
+		}
+	}
+	right := 1252
+	d := u.selectedDevice()
+	noticeLeft := 402
+	if d != nil && isDeviceView(u.view) {
+		name := "保存配置"
+		if u.view == "overview" {
+			name = "保存名称"
+		}
+		right -= 116
+		u.button("header:save", name, "", right, 13, 116, 38, uiPrimary, !u.busy, u.save)
+		if u.view != "overview" {
+			right -= 194
+			index := 0
+			for i := range u.config.Profiles {
+				if u.config.Profiles[i].ID == u.editingProfile {
+					index = i
+					break
+				}
+			}
+			count := len(u.config.Profiles)
+			name = "编辑：" + u.profile().Name
+			if u.busy {
+				count = 0
+			}
+			u.dropdown("header:profile", name, right, 13, 184, 38, count, index,
+				func(i int) string { return u.config.Profiles[i].Name },
+				func(i int) {
+					if u.busy || !u.validEdits() || i < 0 || i >= len(u.config.Profiles) {
+						return
+					}
+					u.editingProfile = u.config.Profiles[i].ID
+					u.layout()
+				})
+		}
+		if !u.building {
+			const x = 395
+			device := u.displayName(*d)
+			w := min(260, max(72, u.labelWidth(device, uiSmall, 600)+24))
+			u.chip(device, x, 18, w, 28, uiMuted, uiSub)
+			noticeLeft = x + w + 12
+		}
+	}
+	if !u.building {
+		if note, fg, bg := u.headerNotice(); note != "" {
+			w := min(right-noticeLeft-10, max(78, u.labelWidth(note, uiSmall, 600)+24))
+			u.chip(note, right-w-10, 18, w, 28, fg, bg)
+		}
+	}
+}
+
+func (u *nativeUI) paintPopup() {
+	d := u.activeDropdown()
+	if d == nil {
+		return
+	}
+	x, y, w, h := d.panel()
+	rowW := d.rowWidth(w)
+	u.round(x, y, w, h, 12, uiInputBG, uiHoverBorder)
+	for i, hit := range u.popupHits {
+		index := hit.row - 1
+		py := y + uiMenuPad + i*uiMenuRow
+		selected := d.current == index
+		color := uiMuted
+		if selected || u.hot(hit.id) {
+			fill, _ := u.surface(hit.id, selected, true)
+			u.round(x+uiMenuPad, py, rowW, uiMenuRow, 8, fill, 0)
+			color = uiText
+		}
+		u.label(d.label(index), x+16, py, rowW-42, uiMenuRow, uiBody, 600, color, 0)
+		if selected {
+			u.icon("check", x+uiMenuPad+rowW-26, py+(uiMenuRow-16)/2, 16, uiAccentHover)
+		}
+	}
+	if limit := d.maxScroll(); limit > 0 {
+		track := h - 2*uiMenuPad
+		thumb := max(16, track*d.visibleRows()/d.count)
+		thumbY := y + uiMenuPad + (track-thumb)*u.menuScroll/limit
+		u.round(x+w-10, y+uiMenuPad, 4, track, 2, uiDivider, 0)
+		r := u.box(x+w-10, thumbY, 4, thumb)
+		u.canvas.fillRoundRect(int(r.L), int(r.T), int(r.R-r.L), int(r.B-r.T), float32(u.unit(2)), uiMuted, 150)
+	}
+}
+
+func (u *nativeUI) paintDragGhost() {
+	if !u.dragging {
+		return
+	}
+	p, ok := u.config.Find(u.dragProfile)
+	if !ok {
+		return
+	}
+	px, py := u.logical(u.pointer)
+	x, y := min(max(0, px+14), uiWidth-194), min(max(0, py+14), uiHeight-48)
+	r := u.box(x, y, 184, 38)
+	l, t, w, h := int(r.L), int(r.T), int(r.R-r.L), int(r.B-r.T)
+	radius := float32(u.unit(10))
+	u.canvas.drawSoftShadow(l, t, w, h, radius, float32(u.unit(10)), u.unit(5), 148)
+	u.canvas.fillGradRoundRect(l, t, w, h, radius, uiAccentTop, uiAccentBottom, 215)
+	u.stroke(x, y, 184, 38, 10, 1, uiSelectedBorder)
+	u.icon("grip", x+9, y+10, 18, uiText)
+	u.label(p.Name, x+35, y, 138, 38, uiBody, uiBold, uiText, 0)
+}
