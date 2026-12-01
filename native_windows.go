@@ -55,6 +55,7 @@ const (
 	appShow     = wmApp + 4
 	appQAView   = wmApp + 6
 	appQASelect = wmApp + 7
+	appQADevice = wmApp + 8
 
 	wsClipChildren = 0x02000000
 	wsCaption      = 0x00C00000
@@ -92,9 +93,6 @@ const (
 	idiApplication        = 32512
 	iconSmall             = 0
 	iconBig               = 1
-	smCXScreen            = 0
-	smCYScreen            = 1
-	defaultDPI            = 96
 )
 
 const (
@@ -103,9 +101,9 @@ const (
 	qaProfilePopup
 )
 
-var winSystemDPI = user32.NewProc("GetDpiForSystem")
 var winDefWindow = user32.NewProc("DefWindowProcW")
 var winIsVisible = user32.NewProc("IsWindowVisible")
+var winReadProcessMemory = kernel32.NewProc("ReadProcessMemory")
 
 type rect struct{ L, T, R, B int32 }
 type point struct{ X, Y int32 }
@@ -149,18 +147,19 @@ type uiWindow struct {
 }
 
 type uiInteraction struct {
-	hits, popupHits          []uiHit
-	dropdowns                []uiDropdown
-	edits                    [uiEditCount]uiEdit
-	editSpecs                []uiEditSpec
-	building, syncingEdits   bool
-	focusEdit                string
-	hoverID, pressID         string
-	menuID                   string
-	menuScroll, wheelDelta   int
-	pointer, dragStart       point
-	pointerInside, dragging  bool
-	dragProfile, dropProcess string
+	hits, popupHits                     []uiHit
+	dropdowns                           []uiDropdown
+	edits                               [uiEditCount]uiEdit
+	parkedEdits                         map[uiEditKey]string
+	editSpecs                           []uiEditSpec
+	building, syncingEdits              bool
+	focusEdit                           string
+	hoverID, pressID                    string
+	menuID                              string
+	menuScroll, wheelDelta              int
+	pointer, dragStart                  point
+	pointerInside, dragging             bool
+	dragProfile, dropProcess, dropBrand string
 }
 
 type uiAsync struct {
@@ -225,26 +224,15 @@ func newNativeUI(e *hub.Engine, data string) (*nativeUI, error) {
 			u.cleanup()
 		}
 	}()
-	screenW, _, _ := user32.NewProc("GetSystemMetrics").Call(smCXScreen)
-	screenH, _, _ := user32.NewProc("GetSystemMetrics").Call(smCYScreen)
-	dpi := defaultDPI
-	if winSystemDPI.Find() == nil {
-		if v, _, _ := winSystemDPI.Call(); v != 0 {
-			dpi = int(v)
-		}
-	}
-	scale := min(1.25, max(1.0, float64(dpi)/defaultDPI))
-	width, height := int(1280*scale), int(820*scale)
-	if screenW > 80 {
-		width = min(int(screenW)-80, width)
-	}
-	if screenH > 80 {
-		height = min(int(screenH)-80, height)
-	}
 	// Fixed-size window: caption, system menu and minimize only; no sizing frame
 	// or maximize box. WS_CLIPCHILDREN protects child controls during paint.
 	const style = wsClipChildren | wsCaption | wsSysMenu | wsMinimizeBox
-	u.hwnd, _, err = winCreate.Call(0, uintptr(unsafe.Pointer(wc.Name)), uintptr(unsafe.Pointer(utf(windowTitle()))), style, uintptr(max(0, (int(screenW)-width)/2)), uintptr(max(0, (int(screenH)-height)/2)), uintptr(width), uintptr(height), 0, 0, u.instance, 0)
+	bounds, err := startupWindowBounds(style)
+	if err != nil {
+		return nil, err
+	}
+	u.hwnd, _, err = winCreate.Call(0, uintptr(unsafe.Pointer(wc.Name)), uintptr(unsafe.Pointer(utf(windowTitle()))), style,
+		uintptr(bounds.L), uintptr(bounds.T), uintptr(bounds.R-bounds.L), uintptr(bounds.B-bounds.T), 0, 0, u.instance, 0)
 	if u.hwnd == 0 {
 		return nil, fmt.Errorf("create window: %v", err)
 	}
@@ -350,8 +338,8 @@ func nativeWndProc(hwnd, msg, wp, lp uintptr) uintptr {
 		}
 		return 0
 	case wmDPIChanged:
-		if lp != 0 {
-			r := (*rect)(unsafe.Pointer(lp))
+		var r rect
+		if copyWindowMessageData(lp, unsafe.Pointer(&r), unsafe.Sizeof(r)) {
 			winSetWindowPos.Call(hwnd, 0, uintptr(r.L), uintptr(r.T), uintptr(r.R-r.L), uintptr(r.B-r.T), swpNoActivate|swpNoZOrder)
 		}
 		return 0
@@ -462,6 +450,15 @@ func nativeWndProc(hwnd, msg, wp, lp uintptr) uintptr {
 			return 1
 		}
 		return 0
+	case appQADevice:
+		if !qaMode || !u.visible || wp >= uintptr(len(u.state.Devices)) || !u.validEdits() {
+			return 0
+		}
+		u.closeDropdown()
+		u.selected = u.state.Devices[wp].ID
+		u.devicePage = int(wp) / devicesPerPage
+		u.layout()
+		return 1
 	case appQASelect:
 		if qaMode && u.menuID == "header:profile" {
 			if d := u.activeDropdown(); d != nil && wp < uintptr(d.count) {
@@ -481,20 +478,45 @@ func nativeWndProc(hwnd, msg, wp, lp uintptr) uintptr {
 	return r
 }
 
+// Pointer-bearing window messages lend us their data only during the callback.
+// Copy it synchronously into Go-owned storage with Win32 rather than turning
+// an integer LPARAM into a Go pointer. An unreadable source fails the copy.
+func copyWindowMessageData(addr uintptr, dst unsafe.Pointer, size uintptr) bool {
+	if addr == 0 {
+		return false
+	}
+	process, err := syscall.GetCurrentProcess() // Pseudo-handle; do not close.
+	if err != nil {
+		return false
+	}
+	var copied uintptr
+	ok, _, _ := winReadProcessMemory.Call(uintptr(process), addr, uintptr(dst), size, uintptr(unsafe.Pointer(&copied)))
+	return uint32(ok) != 0 && copied == size
+}
+
+const deviceInterfaceNameOffset = 28
+
 // DEV_BROADCAST_DEVICEINTERFACE_W has a 28-byte fixed header followed by a
 // UTF-16 interface name. Ignore global devnode broadcasts: HID registration
 // already supplies the interface-specific arrival/removal notifications.
 func deviceNotificationPath(lp uintptr) string {
-	if lp == 0 {
+	var header struct{ size, deviceType, reserved uint32 }
+	if !copyWindowMessageData(lp, unsafe.Pointer(&header), unsafe.Sizeof(header)) {
 		return ""
 	}
-	header := (*[3]uint32)(unsafe.Pointer(lp))
-	size := header[0]
-	if header[1] != dbtDevInterface || size < 30 || size > 65536 {
+	if header.deviceType != dbtDevInterface || header.size < deviceInterfaceNameOffset+2 || header.size > 65536 {
 		return ""
 	}
-	name := unsafe.Slice((*uint16)(unsafe.Pointer(lp+28)), (size-28)/2)
-	return syscall.UTF16ToString(name)
+	name := make([]uint16, (header.size-deviceInterfaceNameOffset)/2)
+	if !copyWindowMessageData(lp+deviceInterfaceNameOffset, unsafe.Pointer(&name[0]), uintptr(len(name))*2) {
+		return ""
+	}
+	for i, c := range name {
+		if c == 0 {
+			return syscall.UTF16ToString(name[:i])
+		}
+	}
+	return "" // No NUL within the advertised size.
 }
 func (u *nativeUI) run(hidden bool) {
 	if hidden {
@@ -574,6 +596,7 @@ func (u *nativeUI) onEngineUpdate() {
 		u.busy, u.note, u.noteError = false, result.note, result.failed
 		if result.committed {
 			u.dirty = false
+			u.clearEditDrafts()
 		}
 	}
 	if !qaMode {
@@ -595,7 +618,7 @@ func (u *nativeUI) onEngineUpdate() {
 				}
 			}
 			if !retained {
-				u.validEdits()
+				u.parkInvalidEdits()
 			}
 		}
 	}
@@ -631,8 +654,8 @@ func (u *nativeUI) hide() {
 }
 
 func (u *nativeUI) suspendCanvas() {
-	if u.visible {
-		u.validEdits()
+	if u.visible && !u.busy {
+		u.parkInvalidEdits()
 	}
 	u.visible = false
 	u.engine.SetVisible(false)

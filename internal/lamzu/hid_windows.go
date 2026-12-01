@@ -5,6 +5,7 @@ package lamzu
 import (
 	"fmt"
 	"log"
+	"mousehub/internal/platform"
 	"strings"
 	"syscall"
 	"time"
@@ -64,10 +65,8 @@ var (
 	procSetupDiGetDeviceInterfaceDetailW_HID = setupapiHID.NewProc("SetupDiGetDeviceInterfaceDetailW")
 	procSetupDiDestroyDeviceInfoList_HID     = setupapiHID.NewProc("SetupDiDestroyDeviceInfoList")
 
-	procHidDGetHidGuid_HID            = hidDLLHID.NewProc("HidD_GetHidGuid")
-	procHidDGetAttributes_HID         = hidDLLHID.NewProc("HidD_GetAttributes")
-	procHidDGetManufacturerString_HID = hidDLLHID.NewProc("HidD_GetManufacturerString")
-	procHidDGetProductString_HID      = hidDLLHID.NewProc("HidD_GetProductString")
+	procHidDGetHidGuid_HID    = hidDLLHID.NewProc("HidD_GetHidGuid")
+	procHidDGetAttributes_HID = hidDLLHID.NewProc("HidD_GetAttributes")
 
 	procHidDSetFeature_HID        = hidDLLHID.NewProc("HidD_SetFeature")
 	procHidDGetFeature_HID        = hidDLLHID.NewProc("HidD_GetFeature")
@@ -75,9 +74,8 @@ var (
 	procHidDFreePreparsedData_HID = hidDLLHID.NewProc("HidD_FreePreparsedData")
 	procHidPGetCaps_HID           = hidDLLHID.NewProc("HidP_GetCaps")
 
-	procCreateFileW_HID  = k32HID.NewProc("CreateFileW")
-	procCloseHandle_HID  = k32HID.NewProc("CloseHandle")
-	procGetLastError_HID = k32HID.NewProc("GetLastError")
+	procCreateFileW_HID = k32HID.NewProc("CreateFileW")
+	procCloseHandle_HID = k32HID.NewProc("CloseHandle")
 )
 
 const (
@@ -105,17 +103,11 @@ func detailCbSizeW() uint32 {
 const detailDevicePathOffset = 4
 
 type LamzuDeviceInfo struct {
-	Path         string
-	VID          uint16
-	PID          uint16
-	Manufacturer string
-	Product      string
-	FeatureLen   uint16
-}
-
-func lastErrno() syscall.Errno {
-	r1, _, _ := procGetLastError_HID.Call()
-	return syscall.Errno(r1)
+	Path        string
+	VID         uint16
+	PID         uint16
+	FeatureLen  uint16
+	ContainerID string
 }
 
 func openHIDPath(path string) (syscall.Handle, error) {
@@ -135,7 +127,7 @@ func openHIDPath(path string) (syscall.Handle, error) {
 	if h != 0 && h != uintptr(syscall.InvalidHandle) {
 		return syscall.Handle(h), nil
 	}
-	h2, _, _ := procCreateFileW_HID.Call(
+	h2, _, err := procCreateFileW_HID.Call(
 		uintptr(unsafe.Pointer(p16)),
 		uintptr(GENERIC_WRITE),
 		uintptr(FILE_SHARE_READ|FILE_SHARE_WRITE),
@@ -147,7 +139,7 @@ func openHIDPath(path string) (syscall.Handle, error) {
 	if h2 != 0 && h2 != uintptr(syscall.InvalidHandle) {
 		return syscall.Handle(h2), nil
 	}
-	return 0, fmt.Errorf("CreateFileW failed: %s (%v)", path, lastErrno())
+	return 0, fmt.Errorf("CreateFileW failed: %s: %w", path, err)
 }
 
 func openHIDPathForQuery(path string) (syscall.Handle, error) {
@@ -155,7 +147,7 @@ func openHIDPathForQuery(path string) (syscall.Handle, error) {
 	if err != nil {
 		return 0, err
 	}
-	h, _, _ := procCreateFileW_HID.Call(
+	h, _, err := procCreateFileW_HID.Call(
 		uintptr(unsafe.Pointer(p16)),
 		0,
 		uintptr(FILE_SHARE_READ|FILE_SHARE_WRITE),
@@ -167,7 +159,7 @@ func openHIDPathForQuery(path string) (syscall.Handle, error) {
 	if h != 0 && h != uintptr(syscall.InvalidHandle) {
 		return syscall.Handle(h), nil
 	}
-	return 0, fmt.Errorf("CreateFileW(query) failed: %s (%v)", path, lastErrno())
+	return 0, fmt.Errorf("CreateFileW(query) failed: %s: %w", path, err)
 }
 
 func closeHandle(h syscall.Handle) {
@@ -180,35 +172,22 @@ func hidGuid() GUID {
 	return g
 }
 
-func utf16FromPtr(p *uint16) string {
-	if p == nil {
+func devicePathFromDetail(buf []byte, required uint32) string {
+	if required < detailDevicePathOffset+2 || uint(required) > uint(len(buf)) {
 		return ""
 	}
-	var arr []uint16
-	for i := 0; ; i++ {
-		u := *(*uint16)(unsafe.Pointer(uintptr(unsafe.Pointer(p)) + uintptr(i*2)))
-		if u == 0 {
-			break
-		}
-		arr = append(arr, u)
-	}
-	return syscall.UTF16ToString(arr)
-}
-
-func hidGetString(h syscall.Handle, proc *syscall.LazyProc) string {
-	buf := make([]uint16, 256)
-	r1, _, _ := proc.Call(uintptr(h), uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)*2))
-	if r1 == 0 {
-		return ""
-	}
-	return syscall.UTF16ToString(buf)
+	path := unsafe.Slice((*uint16)(unsafe.Pointer(&buf[detailDevicePathOffset])), (int(required)-detailDevicePathOffset)/2)
+	return syscall.UTF16ToString(path)
 }
 
 func queryCaps(h syscall.Handle) (HIDP_CAPS, error) {
 	var pp uintptr
-	r1, _, _ := procHidDGetPreparsedData_HID.Call(uintptr(h), uintptr(unsafe.Pointer(&pp)))
-	if r1 == 0 || pp == 0 {
-		return HIDP_CAPS{}, fmt.Errorf("HidD_GetPreparsedData failed: %v", lastErrno())
+	r1, _, err := procHidDGetPreparsedData_HID.Call(uintptr(h), uintptr(unsafe.Pointer(&pp)))
+	if r1 == 0 {
+		return HIDP_CAPS{}, fmt.Errorf("HidD_GetPreparsedData failed: %w", err)
+	}
+	if pp == 0 {
+		return HIDP_CAPS{}, fmt.Errorf("HidD_GetPreparsedData returned no data")
 	}
 	defer procHidDFreePreparsedData_HID.Call(pp)
 
@@ -234,14 +213,10 @@ func queryDeviceInfo(path string) (LamzuDeviceInfo, bool) {
 		return LamzuDeviceInfo{}, false
 	}
 
-	manu := hidGetString(h, procHidDGetManufacturerString_HID)
-	prod := hidGetString(h, procHidDGetProductString_HID)
-
 	caps, _ := queryCaps(h)
 
 	return LamzuDeviceInfo{
 		Path: path, VID: attr.VendorID, PID: attr.ProductID,
-		Manufacturer: manu, Product: prod,
 		FeatureLen: caps.FeatureReportByteLength,
 	}, true
 }
@@ -253,13 +228,13 @@ func sendFeatureReport(path string, report []byte) error {
 	}
 	defer closeHandle(h)
 
-	r1, _, _ := procHidDSetFeature_HID.Call(
+	r1, _, err := procHidDSetFeature_HID.Call(
 		uintptr(h),
 		uintptr(unsafe.Pointer(&report[0])),
 		uintptr(len(report)),
 	)
 	if r1 == 0 {
-		return fmt.Errorf("HidD_SetFeature failed: %v", lastErrno())
+		return fmt.Errorf("HidD_SetFeature failed: %w", err)
 	}
 	return nil
 }
@@ -273,25 +248,25 @@ func getFeature(path string, reportID byte, length int) ([]byte, error) {
 
 	buf := make([]byte, length)
 	buf[0] = reportID
-	r1, _, _ := procHidDGetFeature_HID.Call(
+	r1, _, err := procHidDGetFeature_HID.Call(
 		uintptr(h),
 		uintptr(unsafe.Pointer(&buf[0])),
 		uintptr(len(buf)),
 	)
 	if r1 == 0 {
-		return nil, fmt.Errorf("HidD_GetFeature failed: %v", lastErrno())
+		return nil, fmt.Errorf("HidD_GetFeature failed: %w", err)
 	}
 	return buf, nil
 }
 func EnumerateLamzuDevices() ([]LamzuDeviceInfo, error) {
 	g := hidGuid()
 
-	hDevInfo, _, _ := procSetupDiGetClassDevsW_HID.Call(
+	hDevInfo, _, err := procSetupDiGetClassDevsW_HID.Call(
 		uintptr(unsafe.Pointer(&g)), 0, 0,
 		uintptr(DIGCF_PRESENT|DIGCF_DEVICEINTERFACE),
 	)
 	if hDevInfo == 0 || hDevInfo == uintptr(syscall.InvalidHandle) {
-		return nil, fmt.Errorf("SetupDiGetClassDevsW failed: %v", lastErrno())
+		return nil, fmt.Errorf("SetupDiGetClassDevsW failed: %w", err)
 	}
 	defer procSetupDiDestroyDeviceInfoList_HID.Call(hDevInfo)
 
@@ -307,10 +282,10 @@ func EnumerateLamzuDevices() ([]LamzuDeviceInfo, error) {
 			uintptr(unsafe.Pointer(&ifData)),
 		)
 		if r1 == 0 {
-			if errno, ok := eEnum.(syscall.Errno); ok && errno == ERROR_NO_MORE_ITEMS {
+			if eEnum == ERROR_NO_MORE_ITEMS {
 				break
 			}
-			break
+			return nil, fmt.Errorf("SetupDiEnumDeviceInterfaces failed at index %d: %w", idx, eEnum)
 		}
 
 		var required uint32
@@ -321,12 +296,14 @@ func EnumerateLamzuDevices() ([]LamzuDeviceInfo, error) {
 			uintptr(unsafe.Pointer(&required)),
 			0,
 		)
-		if required == 0 {
+		if required < detailDevicePathOffset+2 {
 			continue
 		}
 
 		buf := make([]byte, required)
 		*(*uint32)(unsafe.Pointer(&buf[0])) = detailCbSizeW()
+		devInfo := platform.SetupDeviceInfo{}
+		devInfo.Size = uint32(unsafe.Sizeof(devInfo))
 
 		r2, _, _ := procSetupDiGetDeviceInterfaceDetailW_HID.Call(
 			hDevInfo,
@@ -334,14 +311,13 @@ func EnumerateLamzuDevices() ([]LamzuDeviceInfo, error) {
 			uintptr(unsafe.Pointer(&buf[0])),
 			uintptr(required),
 			uintptr(unsafe.Pointer(&required)),
-			0,
+			uintptr(unsafe.Pointer(&devInfo)),
 		)
 		if r2 == 0 {
 			continue
 		}
 
-		pathPtr := (*uint16)(unsafe.Pointer(uintptr(unsafe.Pointer(&buf[0])) + detailDevicePathOffset))
-		path := utf16FromPtr(pathPtr)
+		path := devicePathFromDetail(buf, required)
 		if path == "" {
 			continue
 		}
@@ -353,6 +329,7 @@ func EnumerateLamzuDevices() ([]LamzuDeviceInfo, error) {
 
 		// Only the wireless receiver is supported by this panel.
 		if isKnownLamzuProduct(info.VID, info.PID) {
+			info.ContainerID = platform.DeviceContainerID(hDevInfo, &devInfo)
 			out = append(out, info)
 		}
 	}
@@ -392,54 +369,6 @@ func selectedControlDevice(path string) (LamzuDeviceInfo, error) {
 		return LamzuDeviceInfo{}, fmt.Errorf("selected LAMZU control interface is unavailable")
 	}
 	return dev, nil
-}
-
-// SelectLamzuControlPath selects the wireless receiver's control interface.
-func SelectLamzuControlPath() (LamzuDeviceInfo, error) {
-	ds, err := EnumerateLamzuDevices()
-	if err != nil {
-		return LamzuDeviceInfo{}, err
-	}
-	if len(ds) == 0 {
-		return LamzuDeviceInfo{}, fmt.Errorf("no supported LAMZU device found")
-	}
-
-	for _, d := range ds {
-		if IsControlDevice(d) {
-			log.Printf("LAMZU control interface: %s (PID=%04x, FeatureLen=%d)", d.Path, d.PID, d.FeatureLen)
-			return d, nil
-		}
-	}
-	return LamzuDeviceInfo{}, fmt.Errorf("no mi_02 path found; cannot target interface 2")
-}
-
-func FindOneLamzuDevice() (LamzuDeviceInfo, error) {
-	return SelectLamzuControlPath()
-}
-
-func FindAllLamzuDevices() []LamzuDeviceInfo {
-	devs, err := EnumerateLamzuDevices()
-	if err != nil {
-		return nil
-	}
-	return devs
-}
-
-func CountUniqueLamzuDevices(devs []LamzuDeviceInfo) int {
-	if len(devs) == 0 {
-		return 0
-	}
-	seen := make(map[string]struct{}, len(devs))
-	for _, dev := range devs {
-		lp := strings.ToLower(dev.Path)
-		if IsControlDevice(dev) {
-			seen[lp] = struct{}{}
-		}
-	}
-	if len(seen) > 0 {
-		return len(seen)
-	}
-	return 1
 }
 
 // ===== INCA 鎶ユ枃鏋勯€狅紙鏉ヨ嚜鎶撳寘锛?=====
@@ -656,35 +585,4 @@ func ApplyLamzuSetting(path string, perf PerfMode, poll PollingRate, motionSync 
 	}
 
 	return nil
-}
-
-func setThenGetFeatureSameHandle(path string, setReport []byte, getReportID byte, length int) ([]byte, error) {
-	h, err := openHIDPath(path)
-	if err != nil {
-		return nil, err
-	}
-	defer closeHandle(h)
-
-	// Set
-	r1, _, _ := procHidDSetFeature_HID.Call(
-		uintptr(h),
-		uintptr(unsafe.Pointer(&setReport[0])),
-		uintptr(len(setReport)),
-	)
-	if r1 == 0 {
-		return nil, fmt.Errorf("HidD_SetFeature failed: %v", lastErrno())
-	}
-
-	// Get
-	buf := make([]byte, length)
-	buf[0] = getReportID
-	r2, _, _ := procHidDGetFeature_HID.Call(
-		uintptr(h),
-		uintptr(unsafe.Pointer(&buf[0])),
-		uintptr(len(buf)),
-	)
-	if r2 == 0 {
-		return nil, fmt.Errorf("HidD_GetFeature failed: %v", lastErrno())
-	}
-	return buf, nil
 }

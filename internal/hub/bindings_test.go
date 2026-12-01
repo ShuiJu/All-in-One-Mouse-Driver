@@ -2,6 +2,8 @@ package hub
 
 import (
 	"encoding/json"
+	"mousehub/internal/endgame"
+	"mousehub/internal/lamzu"
 	"mousehub/internal/vaxee"
 	"os"
 	"path/filepath"
@@ -58,10 +60,10 @@ func TestSameModelDeviceSettingsRemainIndependent(t *testing.T) {
 	}
 }
 func TestInstanceIDsDoNotDependOnEnumerationOrder(t *testing.T) {
-	ds := []Device{{Brand: "vaxee", path: "port1", serial: "duplicated", v: vaxee.VaxeeDeviceInfo{ContainerID: "a"}}, {Brand: "vaxee", path: "port2", serial: "duplicated", v: vaxee.VaxeeDeviceInfo{ContainerID: "b"}}}
+	ds := []Device{{Brand: "vaxee", path: "port1", v: vaxee.VaxeeDeviceInfo{ContainerID: "a"}}, {Brand: "vaxee", path: "port2", v: vaxee.VaxeeDeviceInfo{ContainerID: "b"}}}
 	assignDeviceIDs(ds)
 	if ds[0].ID == ds[1].ID {
-		t.Fatal("duplicated serial merged devices")
+		t.Fatal("different containers shared a device ID")
 	}
 	a, b := ds[0].ID, ds[1].ID
 	ds[0], ds[1] = ds[1], ds[0]
@@ -74,13 +76,50 @@ func TestInstanceIDsDoNotDependOnEnumerationOrder(t *testing.T) {
 	if single[0].ID != ds[0].ID {
 		t.Fatal("unplugging a peer changed identity")
 	}
-	one := []Device{{Brand: "vaxee", path: "port1", serial: "real-serial", v: vaxee.VaxeeDeviceInfo{ContainerID: "stable-container"}}}
+	one := []Device{{Brand: "vaxee", path: "port1", v: vaxee.VaxeeDeviceInfo{ContainerID: "stable-container"}}}
 	assignDeviceIDs(one)
 	id := one[0].ID
 	one[0].path = "port2"
 	assignDeviceIDs(one)
 	if one[0].ID != id {
 		t.Fatal("stable container failed across ports")
+	}
+}
+
+func TestInstanceIDsUsePhysicalPathWithoutContainer(t *testing.T) {
+	const a = `\\?\hid#vid_37b0&pid_0010&mi_02#receiver-a&col01`
+	const b = `\\?\hid#vid_37b0&pid_0010&mi_02#receiver-b&col01`
+	ds := []Device{{Brand: "lamzu", path: a}, {Brand: "lamzu", path: b}}
+	assignDeviceIDs(ds)
+	if ds[0].ID == ds[1].ID {
+		t.Fatal("different ports shared a device ID")
+	}
+	one := []Device{{Brand: "lamzu", path: `\\?\HID#VID_37B0&PID_0010&MI_02#RECEIVER-A&COL02`}}
+	assignDeviceIDs(one)
+	if one[0].ID != ds[0].ID {
+		t.Fatal("interface collection changed the physical device ID")
+	}
+	ds[1].path = one[0].path
+	assignDeviceIDs(ds)
+	if ds[0].ID == ds[1].ID {
+		t.Fatal("ambiguous physical keys were not disambiguated by full path")
+	}
+}
+
+func TestContainerIDsTakePrecedenceForAllBrands(t *testing.T) {
+	ds := []Device{
+		{Brand: "lamzu", path: "port-one", l: lamzu.LamzuDeviceInfo{ContainerID: "a"}},
+		{Brand: "vaxee", path: "port-one", v: vaxee.VaxeeDeviceInfo{ContainerID: "b"}},
+		{Brand: "endgame", path: "port-one", e: endgame.DeviceInfo{ContainerID: "c"}},
+	}
+	assignDeviceIDs(ds)
+	for _, d := range ds {
+		moved := []Device{d}
+		moved[0].path = "port-two"
+		assignDeviceIDs(moved)
+		if moved[0].ID != d.ID {
+			t.Errorf("%s ID changed across ports despite a container ID", d.Brand)
+		}
 	}
 }
 func TestDeletingProfileUnbindsProgramButProtectsDefault(t *testing.T) {

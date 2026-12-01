@@ -187,7 +187,7 @@ func TestEndgameMouseActivityRecoversCachedDevice(t *testing.T) {
 		t.Fatalf("activity recovery scanned or wrote wrong device: before=%+v after=%+v writes=%v", before, after, hw.writes)
 	}
 	for _, d := range e.Snapshot().Devices {
-		if d.ID == "op1w-sleeping" && (d.IdentityStatus != IdentityCurrent || d.Applied == nil || d.Status != "自动切换已暂停") {
+		if d.ID == "op1w-sleeping" && (d.IdentityStatus != IdentityCurrent || d.Applied == nil || d.Status != "已应用") {
 			t.Fatalf("activity did not restore Endgame device: %+v", d)
 		}
 	}

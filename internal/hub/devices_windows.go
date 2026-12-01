@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"mousehub/internal/endgame"
 	"mousehub/internal/lamzu"
-	"mousehub/internal/platform"
 	"mousehub/internal/vaxee"
 	"sort"
 	"strings"
@@ -32,7 +31,6 @@ type Device struct {
 	l                   lamzu.LamzuDeviceInfo
 	v                   vaxee.VaxeeDeviceInfo
 	e                   endgame.DeviceInfo
-	serial              string
 }
 type Hardware interface {
 	Discover() ([]Device, error)
@@ -58,25 +56,7 @@ func (WindowsHardware) Discover() ([]Device, error) {
 			continue
 		}
 		seen[p] = true
-		identity, identityErr := lamzu.ReadIdentity(d)
-		device := Device{ID: deviceID("lamzu", p), Brand: "lamzu", Name: "LAMZU 8K Receiver", path: d.Path, l: d, serial: platform.HIDSerial(d.Path), IdentityStatus: IdentityUnavailable, IdentitySource: "未收到有效鼠标身份回复"}
-		if errors.Is(identityErr, lamzu.ErrNoMouse) {
-			device.IdentityStatus = IdentityDisconnected
-			device.IdentitySource = "接收器明确回复无鼠标连接"
-		} else {
-			_, trajectoryErr := lamzu.ReadTrajectory(d)
-			device.TrajectorySupported = trajectoryErr == nil
-			if identityErr == nil {
-				device.MousePID = identity.MousePID
-				device.MouseModel = identity.Model
-				device.IdentityCode = fmt.Sprintf("PID 0x%04X", identity.MousePID)
-				device.IdentitySource = "鼠标固件版本回复中的 PID"
-				device.IdentityStatus = IdentityCurrent
-				if identity.Model == "" {
-					device.IdentityStatus = IdentityUnknown
-				}
-			}
-		}
+		device := readDeviceIdentity(Device{Brand: "lamzu", path: d.Path, l: d}, false)
 		out = append(out, device)
 	}
 	vs, err := vaxee.EnumerateVaxeeDevices()
@@ -89,21 +69,7 @@ func (WindowsHardware) Discover() ([]Device, error) {
 			errs = append(errs, e.Error())
 		}
 		for _, d := range controls {
-			identity, readErr := vaxee.ReadIdentity(d)
-			device := Device{ID: deviceID("vaxee", d.Path), Brand: "vaxee", Name: "VAXEE 接收器", path: d.Path, v: d, serial: platform.HIDSerial(d.Path), TrajectorySupported: true, IdentityStatus: IdentityUnavailable, IdentitySource: "未收到有效鼠标身份回复"}
-			if readErr == nil {
-				device.MousePID = identity.MousePID
-				device.MouseModel = identity.Model
-				device.IdentityCode = fmt.Sprintf("PID 0x%04X", identity.MousePID)
-				device.IdentitySource = "接收器鼠标 PID 查询"
-				device.IdentityStatus = IdentityCurrent
-				if identity.Model != "" {
-					device.Name = identity.Model
-				} else {
-					device.IdentityStatus = IdentityUnknown
-					device.Name = "VAXEE 鼠标"
-				}
-			}
+			device := readDeviceIdentity(Device{Brand: "vaxee", path: d.Path, v: d}, false)
 			out = append(out, device)
 		}
 	}
@@ -112,26 +78,7 @@ func (WindowsHardware) Discover() ([]Device, error) {
 		errs = append(errs, err.Error())
 	}
 	for _, d := range es {
-		device := Device{
-			ID:             deviceID("endgame", strings.ToLower(d.Path)),
-			Brand:          "endgame",
-			Name:           "OP1w 4K v2",
-			path:           d.Path,
-			e:              d,
-			serial:         platform.HIDSerial(d.Path),
-			IdentityStatus: IdentityUnavailable,
-			IdentitySource: "未收到有效 OP1w 4K v2 设置读回",
-		}
-		if settings, readErr := endgame.ReadSettings(d); readErr == nil {
-			// ReadSettings confirms the connected mouse's device-info PID, not
-			// merely the receiver's HID PID.
-			device.MousePID = endgame.WiredPID
-			device.MouseModel = "OP1w 4K v2"
-			device.IdentityCode = fmt.Sprintf("PID 0x%04X", endgame.WiredPID)
-			device.IdentityStatus = IdentityCurrent
-			device.IdentitySource = "鼠标设备信息回复中的 PID"
-			device.GlassMode = settings.GlassMode
-		}
+		device := readDeviceIdentity(Device{Brand: "endgame", path: d.Path, e: d}, false)
 		out = append(out, device)
 	}
 	assignDeviceIDs(out)
@@ -142,17 +89,86 @@ func (WindowsHardware) Discover() ([]Device, error) {
 	return out, nil
 }
 
-// Identity must not change merely because another same-model device is plugged
-// in. A container identifies the receiver; the path disambiguates devices on
-// systems that expose neither a stable container nor a unique serial number.
+// RefreshIdentity reuses the already-selected HID control interface; it does
+// not enumerate receivers or trust their USB PID as the mouse's identity.
+func (WindowsHardware) RefreshIdentity(d Device) Device {
+	return readDeviceIdentity(d, true)
+}
+
+func readDeviceIdentity(d Device, onActivity bool) Device {
+	d.MousePID, d.MouseModel, d.IdentityCode = 0, "", ""
+	d.IdentityStatus = IdentityUnavailable
+	d.IdentitySource = "未收到有效鼠标身份回复"
+	d.TrajectorySupported, d.GlassMode = false, false
+	switch d.Brand {
+	case "lamzu":
+		d.Name = "LAMZU 8K Receiver"
+		id, err := lamzu.ReadIdentity(d.l)
+		if errors.Is(err, lamzu.ErrNoMouse) {
+			d.IdentityStatus = IdentityDisconnected
+			d.IdentitySource = "接收器明确回复无鼠标连接"
+			return d
+		}
+		if err == nil {
+			setMouseIdentity(&d, id.MousePID, id.Model, "鼠标固件版本回复中的 PID")
+		}
+		if err == nil || onActivity {
+			_, err := lamzu.ReadTrajectory(d.l)
+			d.TrajectorySupported = err == nil
+		}
+	case "vaxee":
+		d.Name = "VAXEE 接收器"
+		d.TrajectorySupported = true
+		if id, err := vaxee.ReadIdentity(d.v); err == nil {
+			setMouseIdentity(&d, id.MousePID, id.Model, "接收器鼠标 PID 查询")
+			d.Name = id.Model
+			if d.Name == "" {
+				d.Name = "VAXEE 鼠标"
+			}
+		}
+	case "endgame":
+		d.Name = "OP1w 4K v2"
+		d.IdentitySource = "未收到有效 OP1w 4K v2 设置读回"
+		if settings, err := endgame.ReadSettings(d.e); err == nil {
+			setMouseIdentity(&d, endgame.WiredPID, d.Name, "鼠标设备信息回复中的 PID")
+			d.GlassMode = settings.GlassMode
+		}
+	}
+	return d
+}
+
+func setMouseIdentity(d *Device, pid uint16, model, source string) {
+	d.MousePID, d.MouseModel, d.IdentitySource = pid, model, source
+	d.IdentityCode = fmt.Sprintf("PID 0x%04X", pid)
+	d.IdentityStatus = IdentityCurrent
+	if model == "" {
+		d.IdentityStatus = IdentityUnknown
+	}
+}
+
 func assignDeviceIDs(ds []Device) {
+	keys := make([]string, len(ds))
+	counts := make(map[string]int, len(ds))
+	for i, d := range ds {
+		key := "path:" + recoveryPathKey(d.path)
+		container := d.v.ContainerID
+		if d.Brand == "lamzu" {
+			container = d.l.ContainerID
+		} else if d.Brand == "endgame" {
+			container = d.e.ContainerID
+		}
+		if container := strings.ToLower(strings.TrimSpace(container)); container != "" {
+			key = "container:" + container
+		}
+		keys[i] = key
+		counts[d.Brand+"|"+key]++
+	}
 	for i := range ds {
-		d := &ds[i]
-		key := "path:" + d.path
-		if d.v.ContainerID != "" {
-			key = "container:" + d.v.ContainerID
-		} else if d.serial != "" {
-			key = "serial:" + d.serial + "|path:" + d.path
+		d, key := &ds[i], keys[i]
+		if counts[d.Brand+"|"+key] > 1 {
+			// Only fall back to the full interface path when the physical
+			// key is ambiguous. A busy serial handle cannot change the ID.
+			key += "|path:" + strings.TrimSpace(d.path)
 		}
 		d.ID = deviceID(d.Brand, key)
 	}
@@ -186,10 +202,7 @@ func (WindowsHardware) Apply(d Device, p Parameters) error {
 		return verifyApplied(d, p)
 	}
 	if d.Brand == "endgame" {
-		if err := endgame.ApplySettings(d.e, endgameSettings(p)); err != nil {
-			return err
-		}
-		return verifyApplied(d, p)
+		return endgame.ApplySettings(d.e, endgameSettings(p))
 	}
 	m := vaxee.PerfStandardMSOff
 	if p.Mode == "competitive" {

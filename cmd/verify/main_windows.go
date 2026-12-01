@@ -19,6 +19,10 @@ type result struct {
 }
 
 func main() {
+	os.Exit(run())
+}
+
+func run() int {
 	write := flag.Bool("write", false, "Apply test profiles and restore hardware settings")
 	exhaustive := flag.Bool("exhaustive", false, "Test every offered mode/rate/sync/trajectory combination")
 	output := flag.String("out", "research/hardware-verification.json", "Evidence output file")
@@ -26,7 +30,7 @@ func main() {
 	flag.Parse()
 	if c := platform.LegacyProcesses(); c["lamzu"] || c["vaxee"] || c["endgame"] {
 		fmt.Println("Exit legacy apps before testing")
-		os.Exit(1)
+		return 1
 	}
 	hw := hub.WindowsHardware{}
 	devices, err := hw.Discover()
@@ -44,14 +48,27 @@ func main() {
 	}
 	results := []result{}
 	ok := len(devices) > 0
-	save := func() { b, _ := json.MarshalIndent(results, "", "  "); _ = os.WriteFile(*output, b, 0600) }
+	outputFailed := false
+	save := func() bool {
+		if err := writeEvidence(*output, results); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			outputFailed = true
+			return false
+		}
+		return true
+	}
+	if len(devices) == 0 && !save() {
+		return 1
+	}
 	for _, d := range devices {
 		r := result{Name: d.Name}
 		base, err := hw.ReadSettings(d)
 		if err != nil {
 			r.Error = "baseline unavailable: " + err.Error()
 			results = append(results, r)
-			save()
+			if !save() {
+				return 1
+			}
 			ok = false
 			continue
 		}
@@ -59,19 +76,25 @@ func main() {
 		if !*write {
 			r.Steps = append(r.Steps, "read-only baseline captured")
 			results = append(results, r)
-			save()
+			if !save() {
+				return 1
+			}
 			continue
 		}
 		if base.Poll == 500 {
 			r.Error = "500 Hz baseline cannot yet be restored by the supported writer"
 			results = append(results, r)
-			save()
+			if !save() {
+				return 1
+			}
 			ok = false
 			continue
 		}
 		// Persist baseline before the first write, then restore even after a failure.
 		results = append(results, r)
-		save()
+		if !save() {
+			return 1
+		}
 		index := len(results) - 1
 		func() {
 			defer func() {
@@ -152,14 +175,20 @@ func main() {
 					return
 				}
 				results[index].Steps = append(results[index].Steps, fmt.Sprintf("PASS write + readback %+v", p))
-				save()
+				if !save() {
+					return
+				}
 				time.Sleep(100 * time.Millisecond)
 			}
 		}()
+		if outputFailed {
+			return 1
+		}
 	}
 	b, _ := json.MarshalIndent(results, "", "  ")
 	fmt.Println(string(b))
 	if !ok {
-		os.Exit(1)
+		return 1
 	}
+	return 0
 }

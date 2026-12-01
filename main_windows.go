@@ -11,16 +11,25 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"syscall"
 )
+
+const appVersion = "V0.2.2"
 
 func main() {
 	runtime.LockOSThread()
 	probe := flag.Bool("probe", false, "Read device identities without applying settings")
+	version := flag.Bool("version", false, "Print the Mouse Hub version and exit")
 	dataArg := flag.String("data", "", "Portable data directory")
 	hidden := flag.Bool("hidden", false, "Start in the system tray")
 	dialogFile := flag.String("file-dialog", "", "Internal native file-picker request")
 	qa := flag.Bool("qa", false, "Isolated UI verification without device writes")
+	qaAllBrands := flag.Bool("qa-all-brands", false, "Include all three simulated brands in isolated UI verification")
 	flag.Parse()
+	if *version {
+		fmt.Fprintln(commandOutput(), appVersion)
+		return
+	}
 	qaMode = *qa
 	if *dialogFile != "" {
 		runFileDialog(*dialogFile)
@@ -36,12 +45,12 @@ func main() {
 	}
 	if *probe {
 		devices, err := (hub.WindowsHardware{}).Discover()
-		payload := map[string]any{"devices": devices, "conflicts": platform.LegacyProcesses()}
+		payload := map[string]any{"version": appVersion, "devices": devices, "conflicts": platform.LegacyProcesses()}
 		if err != nil {
 			payload["error"] = err.Error()
 		}
 		b, _ := json.MarshalIndent(payload, "", "  ")
-		fmt.Println(string(b))
+		fmt.Fprintln(commandOutput(), string(b))
 		return
 	}
 	if !singleInstance() {
@@ -58,7 +67,7 @@ func main() {
 	}
 	var hardware hub.Hardware = hub.WindowsHardware{}
 	if qaMode {
-		hardware = readOnlyHardware{}
+		hardware = readOnlyHardware{allBrands: *qaAllBrands}
 	}
 	engine, err := hub.NewEngine(filepath.Join(data, "config.json"), hardware, platform.ForegroundProcessName, legacyProcesses)
 	if err != nil {
@@ -77,4 +86,18 @@ func main() {
 	engine.SetVisible(!*hidden)
 	go engine.Run(ctx)
 	ui.run(*hidden)
+}
+
+// The GUI executable inherits redirected stdout, but may have no console
+// when launched directly from a shell. Only CLI modes attach to the parent.
+func commandOutput() *os.File {
+	if fd := os.Stdout.Fd(); fd != 0 && fd != uintptr(syscall.InvalidHandle) {
+		return os.Stdout
+	}
+	if ok, _, _ := kernel32.NewProc("AttachConsole").Call(^uintptr(0)); ok != 0 {
+		if out, err := os.OpenFile("CONOUT$", os.O_WRONLY, 0); err == nil {
+			return out
+		}
+	}
+	return os.Stdout
 }

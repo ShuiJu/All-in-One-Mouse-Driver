@@ -49,6 +49,11 @@ func (WindowsHardware) ReadSettings(d Device) (Parameters, error) {
 		}
 		return p, nil
 	}
+	return readLamzuSettings(d, d.TrajectorySupported)
+}
+
+func readLamzuSettings(d Device, readTrajectory bool) (Parameters, error) {
+	var p Parameters
 	values := map[byte][]byte{}
 	for _, cmd := range []byte{0x80, 0x89, 0x8b, 0x93, 0x87} {
 		b, err := lamzu.QuerySetting(d.l, cmd)
@@ -81,7 +86,7 @@ func (WindowsHardware) ReadSettings(d Device) (Parameters, error) {
 	}
 	p.MotionSync = ms == 1
 	p.Sleep = int(values[0x87][7])<<8 | int(values[0x87][8])
-	if d.TrajectorySupported {
+	if readTrajectory {
 		trajectory, err := lamzu.ReadTrajectory(d.l)
 		if err != nil {
 			return p, err
@@ -95,16 +100,19 @@ func (WindowsHardware) ReadSettings(d Device) (Parameters, error) {
 	return p, nil
 }
 func verifyApplied(d Device, want Parameters) error {
-	actual, err := (WindowsHardware{}).ReadSettings(d)
+	var actual Parameters
+	var err error
+	if d.Brand == "lamzu" {
+		// ApplyLamzuSetting already confirmed any explicit trajectory write.
+		actual, err = readLamzuSettings(d, false)
+		want.Trajectory = ""
+	} else {
+		actual, err = (WindowsHardware{}).ReadSettings(d)
+	}
 	if err != nil {
 		return fmt.Errorf("设置已发送，但读回未确认：%w", err)
 	}
-	if d.Brand == "lamzu" && want.Trajectory == "" {
-		// Unspecified profiles leave firmware policy alone; other values still
-		// require exact readback confirmation.
-		actual.Trajectory = ""
-	}
-	if !sameParameters(d.Brand, actual, want) {
+	if !matchesParameters(d.Brand, actual, want) {
 		return fmt.Errorf("设置读回不一致：期望 %+v，实际 %+v", want, actual)
 	}
 	return nil

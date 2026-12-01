@@ -3,10 +3,19 @@
 package lamzu
 
 import (
-	"fmt"
 	"time"
 	"unsafe"
 )
+
+func buildBatteryRequest(length int) []byte {
+	report := make([]byte, length)
+	off := 0
+	if length == 65 {
+		off = 1 // Zero ReportID before the 64-byte payload.
+	}
+	copy(report[off:], []byte{0x00, 0x00, 0x02, 0x02, 0x00, 0x83})
+	return report
+}
 
 // ReadBattery reads battery percent + charging flag on the control path (mi_02).
 // It does SetFeature(0x83) once then polls GetFeature on the same handle,
@@ -23,15 +32,7 @@ func ReadBattery(dev LamzuDeviceInfo) (percent int, charging bool, ok bool) {
 	}
 	defer closeHandle(h)
 
-	// --- SetFeature: 000002020083... (ReportID=0) ---
-	set := make([]byte, flen)
-	set[0] = 0x00
-	set[1] = 0x00
-	set[2] = 0x00
-	set[3] = 0x02
-	set[4] = 0x02
-	set[5] = 0x00
-	set[6] = 0x83
+	set := buildBatteryRequest(flen)
 
 	r1, _, _ := procHidDSetFeature_HID.Call(
 		uintptr(h),
@@ -88,17 +89,4 @@ func ReadBattery(dev LamzuDeviceInfo) (percent int, charging bool, ok bool) {
 	}
 
 	return 0, false, false
-}
-
-func PrintBattery(dev LamzuDeviceInfo) {
-	pct, chg, ok := ReadBattery(dev)
-	if !ok {
-		fmt.Printf("LAMZU Battery: N/A\n")
-		return
-	}
-	state := "discharging"
-	if chg {
-		state = "charging"
-	}
-	fmt.Printf("LAMZU Battery: %d%% (%s)\n", pct, state)
 }

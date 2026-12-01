@@ -83,7 +83,7 @@ PARO 从自己的原厂固件独立适配。两种型号的顺滑与稳定模式
 
 ### 下载运行
 
-1. 打开 [最新发布](https://github.com/ShuiJu/All-in-One-Mouse-Driver/releases/latest)，下载 Windows x64 可执行文件，当前附件为 `MouseHub.V0.2.1.exe`。
+1. 打开 [最新发布](https://github.com/ShuiJu/All-in-One-Mouse-Driver/releases/latest)，下载 Windows x64 可执行文件，当前版本的附件名为 `MouseHub.V0.2.2.exe`。
 2. 将程序放在有写入权限的独立目录中，双击运行；无需安装 Go，也无需安装常驻服务。
 3. 程序会在同目录创建 `data/`。升级时退出旧实例、替换可执行文件并保留 `data/`，即可继续使用已有配置。
 
@@ -102,7 +102,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\build.ps1
 .\build\MouseHub.exe
 ```
 
-`build.ps1` 会先执行 `go test ./...`，再生成 `build/MouseHub.exe`。`build/` 是本地构建输出，不随 Git 提交。
+`build.ps1` 会先执行 `go test ./...`，再生成 `build/MouseHub.exe` 和同内容的发布附件 `build/MouseHub.V0.2.2.exe`。`build/` 是本地构建输出，不随 Git 提交。
 
 ### 首次配置
 
@@ -116,7 +116,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\build.ps1
 
 ### 配置迁移与备份
 
-- 在「系统设置」页使用「导入 LAMZU」或「导入 VAXEE」，读取前身项目的 `.conf` 文件；源文件不会被修改。
+- 在「系统设置」页使用「导入 LAMZU 配置」或「导入 VAXEE 配置」，读取前身项目的 `.conf` 文件；源文件不会被修改。
 - 在「配置与联动」中使用「导入 / 导出」，迁移或备份 Mouse Hub 配置。
 - 默认数据目录为**可执行文件旁的 `data/`**：`config.json` 保存配置，`mousehub.log` 保存日志。从源码构建后，对应 `build/data/`。
 - 同型号设备按设备标识保存参数；更换 USB 端口或接收器后能否沿用原标识，取决于系统提供的设备身份，不能保证始终不变。
@@ -129,7 +129,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\build.ps1
 |---|---|
 | `--hidden` | 启动后直接收进托盘 |
 | `--data <directory>` | 指定独立数据目录 |
-| `--probe` | 输出设备身份与旧工具冲突信息，不应用配置 |
+| `--probe` | 输出包含版本、设备身份与旧工具冲突信息的 JSON，不应用配置 |
+| `--version` | 输出版本号（如 `V0.2.2`）并退出，不打开窗口或访问设备 |
 | `--qa` | 不写入设备的隔离 UI 验证模式 |
 
 ```powershell
@@ -167,10 +168,12 @@ go run ./cmd/readback
 
 | 文档 | 内容 |
 |---|---|
-| [功能对照](docs/features.md) | 已接入功能、官方功能差异与型号范围 |
-| [协议说明](docs/protocol-notes.md) | 接收器控制接口、身份识别与魔改固件轨迹协议 |
-| [验证记录](docs/validation.md) | 自动测试、实物记录、测量与未覆盖边界 |
-| [项目状态](docs/project-state.md) | 开发交接与历史构建状态 |
+| [功能对照](docs/features.md) | 三品牌已接入功能、官方功能差异与型号范围 |
+| [协议说明](docs/protocol-notes.md) | LAMZU / VAXEE 控制接口、身份识别与魔改固件轨迹协议 |
+| [OP1w 4K v2 说明](docs/op1w-4k-v2.md) | Endgame Gear OP1w 4K v2 预设档位与静态协议证据 |
+| [验证记录](docs/validation.md) | 自动测试、性能基准、实物验证记录与未覆盖边界 |
+| [项目现状](docs/project-state.md) | 当前架构约束、身份模型与版本演进摘要 |
+| [代码审查报告](docs/code-review.md) | CR-01 至 CR-12 已修复并通过软件回归；保留历史审查基线 |
 
 ## 项目前身与许可
 

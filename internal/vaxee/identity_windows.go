@@ -78,25 +78,33 @@ func ReadIdentity(dev VaxeeDeviceInfo) (Identity, error) {
 	defer closeHandle(h)
 	request := make([]byte, length)
 	copy(request, []byte{0x0e, 0xa5, 0x0a, 0x01, 0x02})
-	r, _, _ := procHidDSetFeature_HID.Call(uintptr(h), uintptr(unsafe.Pointer(&request[0])), uintptr(length))
+	r, _, err := procHidDSetFeature_HID.Call(uintptr(h), uintptr(unsafe.Pointer(&request[0])), uintptr(length))
 	if r == 0 {
-		return Identity{}, fmt.Errorf("%w: query failed: %v", ErrIdentityUnavailable, lastErrno())
+		return Identity{}, fmt.Errorf("%w: HidD_SetFeature failed: %w", ErrIdentityUnavailable, err)
 	}
 	response := make([]byte, length)
 	var last [12]byte
 	lastLen := min(len(last), length)
+	var readErr error
+	var gotResponse bool
 	for i := 0; i < 4; i++ {
 		time.Sleep(100 * time.Millisecond)
 		clear(response)
 		response[0] = 0x0e
-		r, _, _ := procHidDGetFeature_HID.Call(uintptr(h), uintptr(unsafe.Pointer(&response[0])), uintptr(length))
-		if r != 0 {
-			copy(last[:], response[:lastLen])
-			identity, err := ParseIdentity(response)
-			if err == nil {
-				return identity, nil
-			}
+		r, _, err := procHidDGetFeature_HID.Call(uintptr(h), uintptr(unsafe.Pointer(&response[0])), uintptr(length))
+		if r == 0 {
+			readErr = err
+			continue
 		}
+		gotResponse = true
+		copy(last[:], response[:lastLen])
+		identity, err := ParseIdentity(response)
+		if err == nil {
+			return identity, nil
+		}
+	}
+	if !gotResponse {
+		return Identity{}, fmt.Errorf("%w: HidD_GetFeature failed: %w", ErrIdentityUnavailable, readErr)
 	}
 	return Identity{}, fmt.Errorf("%w: response=%x", ErrIdentityUnavailable, last[:lastLen])
 }

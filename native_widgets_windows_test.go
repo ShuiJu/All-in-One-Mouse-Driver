@@ -44,8 +44,8 @@ func TestVirtualHitPrecedence(t *testing.T) {
 	if h := u.hitAt(close); h == nil || h.id != "delete:program-card:cs2.exe:" {
 		t.Fatalf("card obscured close: %+v", h)
 	}
-	if got := u.dropAt(close); got != "cs2.exe" {
-		t.Fatalf("close obscured a drag target: %q", got)
+	if process, brand := u.dropAt(close); process != "cs2.exe" || brand != "" {
+		t.Fatalf("close obscured a drag target: %q / %q", process, brand)
 	}
 	if h := u.hitAt(point{508, 540}); h != nil {
 		t.Fatalf("right edge should not hit card: %+v", h)

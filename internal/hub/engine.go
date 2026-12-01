@@ -23,41 +23,71 @@ type State struct {
 	CaptureUntil int64           `json:"captureUntil"`
 }
 type Engine struct {
-	mu                     sync.Mutex
-	io                     sync.Mutex
-	path                   string
-	state                  State
-	published              atomic.Pointer[State] // Immutable, independent of mu and io.
-	hw                     Hardware
-	foreground             func() (string, error)
-	conflicts              func() map[string]bool
-	last                   map[string]Parameters
-	batteryAt              map[string]time.Time
-	captureBrand           string
-	captureProfile         string
-	wake                   chan struct{}
-	visible                atomic.Bool
-	scanRequested          atomic.Bool
-	removedPaths           map[string]bool // Specific removal notifications; guarded by mu.
-	statusRefreshRequested atomic.Bool
-	recoveryPending        atomic.Bool
-	recoveryTargets        map[string]bool
-	recoveryRequested      map[string]bool
-	recoveryLastNano       map[string]int64
-	lastScan               time.Time
-	cachedDevices          []Device
-	cachedError            error
-	changed                func()
-	steps                  atomic.Uint64
-	scans                  atomic.Uint64
-	writes                 atomic.Uint64
-	queries                atomic.Uint64
+	mu         sync.Mutex // Protects working state and the recovery queue.
+	io         sync.Mutex // Serializes hardware and config operations.
+	path       string
+	state      State
+	published  atomic.Pointer[State] // Immutable, independent of mu and io.
+	hw         Hardware
+	foreground func() (string, error)
+	conflicts  func() map[string]bool
+	wake       chan struct{}
+	visible    atomic.Bool
+	changed    func()
+	// An empty profile means no foreground capture is armed; guarded by mu.
+	captureProfile string
+	engineApplyCache
+	engineRecovery
+	engineDiscovery
+	engineMetrics
 }
 
-type Counters struct{ Steps, DeviceScans, Writes, BatteryQueries uint64 }
+type engineApplyCache struct {
+	last          map[string]applyCache
+	applyFailures map[string]string
+	configChanged bool
+	batteryAt     map[string]time.Time
+}
+
+type engineRecovery struct {
+	recoveryPending   atomic.Bool
+	recoveryTargets   map[string]bool
+	recoveryRequested map[string]bool
+	recoveryLastNano  map[string]int64
+}
+
+type engineDiscovery struct {
+	scanRequested          atomic.Bool
+	statusRefreshRequested atomic.Bool
+	removedPaths           map[string]bool // Paired with scanRequested under mu.
+	hasScanned             bool            // Guarded by io; no scan timer.
+	cachedError            error
+}
+
+type engineMetrics struct {
+	scans   atomic.Uint64
+	writes  atomic.Uint64
+	queries atomic.Uint64
+}
+
+type applyCache struct {
+	want Parameters
+	// A refresh observes drift without writing. Retry on a new profile or edit.
+	driftProfile string
+}
+
+type settingsReader interface {
+	ReadSettings(Device) (Parameters, error)
+}
+
+type identityRefresher interface {
+	RefreshIdentity(Device) Device
+}
+
+type Counters struct{ DeviceScans, Writes, BatteryQueries uint64 }
 
 func (e *Engine) Counters() Counters {
-	return Counters{e.steps.Load(), e.scans.Load(), e.writes.Load(), e.queries.Load()}
+	return Counters{e.scans.Load(), e.writes.Load(), e.queries.Load()}
 }
 
 // NeedsRecovery is true while one or more devices need user/device activity
@@ -95,6 +125,9 @@ func (e *Engine) NotifyMouseActivity(path string) bool {
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	if !e.recoveryPending.Load() {
+		return false
+	}
 	var id string
 	for targetID := range e.recoveryTargets {
 		for _, d := range e.state.Devices {
@@ -132,10 +165,6 @@ func (e *Engine) NotifyMouseActivity(path string) bool {
 	}
 	e.recoveryLastNano[id] = now
 	e.recoveryRequested[id] = true
-	delete(e.last, id)
-	delete(e.batteryAt, id)
-	e.cachedDevices = append([]Device(nil), e.state.Devices...)
-	e.cachedError = nil
 	e.Wake()
 	return true
 }
@@ -157,15 +186,16 @@ func (e *Engine) DevicesChanged() {
 // DeviceRemoved retains the removed interface so a coalesced remove/arrival
 // can verify just that receiver instead of invalidating every mouse's cache.
 func (e *Engine) DeviceRemoved(path string) {
+	e.mu.Lock()
 	if path != "" {
-		e.mu.Lock()
 		if e.removedPaths == nil {
 			e.removedPaths = map[string]bool{}
 		}
 		e.removedPaths[path] = true
-		e.mu.Unlock()
 	}
-	e.DevicesChanged()
+	e.scanRequested.Store(true)
+	e.mu.Unlock()
+	e.Wake()
 }
 
 // RefreshDevices updates observed device state without treating it as a reconnect.
@@ -181,8 +211,12 @@ func NewEngine(path string, hw Hardware, fg func() (string, error), conflicts fu
 	}
 	e := &Engine{
 		path: path, hw: hw, foreground: fg, conflicts: conflicts,
-		last: map[string]Parameters{}, batteryAt: map[string]time.Time{},
-		recoveryTargets: map[string]bool{}, recoveryRequested: map[string]bool{}, recoveryLastNano: map[string]int64{},
+		engineApplyCache: engineApplyCache{
+			last: map[string]applyCache{}, applyFailures: map[string]string{}, batteryAt: map[string]time.Time{},
+		},
+		engineRecovery: engineRecovery{
+			recoveryTargets: map[string]bool{}, recoveryLastNano: map[string]int64{},
+		},
 		wake:  make(chan struct{}, 1),
 		state: State{Config: c, Devices: []Device{}, Events: []Event{}, Conflicts: map[string]bool{}},
 	}
@@ -250,10 +284,20 @@ func (e *Engine) Update(c Config) error {
 		return err
 	}
 	e.state.Config = c
+	e.invalidateDriftLocked()
+	e.configChanged = true
 	e.event("配置已保存")
 	e.publishLocked()
 	e.Wake()
 	return nil
+}
+
+func (e *Engine) invalidateDriftLocked() {
+	for id, cached := range e.last {
+		if cached.driftProfile != "" {
+			delete(e.last, id)
+		}
+	}
 }
 func (e *Engine) Capture(profileID string) error {
 	e.mu.Lock()
@@ -261,7 +305,6 @@ func (e *Engine) Capture(profileID string) error {
 	if _, ok := e.state.Config.Find(profileID); !ok {
 		return fmt.Errorf("配置不存在")
 	}
-	e.captureBrand = "program"
 	e.captureProfile = profileID
 	e.state.CaptureUntil = time.Now().Add(5 * time.Second).UnixMilli()
 	e.publishLocked()
@@ -270,7 +313,7 @@ func (e *Engine) Capture(profileID string) error {
 }
 func (e *Engine) CancelCapture() {
 	e.mu.Lock()
-	e.captureBrand = ""
+	e.captureProfile = ""
 	e.state.CaptureUntil = 0
 	e.publishLocked()
 	e.mu.Unlock()
@@ -319,63 +362,68 @@ func (e *Engine) Tick() {
 func (e *Engine) step(force bool) {
 	e.io.Lock()
 	defer e.io.Unlock()
-	e.steps.Add(1)
 	proc, fgErr := e.foreground()
 	conflict := e.conflicts()
+	e.mu.Lock()
 	requested := e.scanRequested.Swap(false)
+	removedPaths := e.removedPaths
+	e.removedPaths = nil
+	e.mu.Unlock()
 	statusRefresh := e.statusRefreshRequested.Swap(false)
-	scanNow := force || e.lastScan.IsZero() || requested || statusRefresh
-	refreshBattery := scanNow
+	firstScan := !e.hasScanned
+	scanNow := force || firstScan || requested || statusRefresh
 	var scanned []Device
 	var scanErr error
 	if scanNow {
 		scanned, scanErr = e.hw.Discover()
-		e.lastScan = time.Now()
+		e.hasScanned = true
 		e.scans.Add(1)
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	// Recovery activity can also replace the cache, so access it under mu.
+	// Without a scan, continue from the last observed devices, including
+	// identity refreshes and failed reads. Activity retries only its target.
+	recoveryActivity := e.recoveryRequested
+	e.recoveryRequested = nil
 	if scanNow {
-		e.cachedDevices, e.cachedError = scanned, scanErr
+		e.cachedError = scanErr
+	} else if len(recoveryActivity) > 0 {
+		e.cachedError = nil
 	}
-	devices, discoverErr := append([]Device(nil), e.cachedDevices...), e.cachedError
-	removedPaths := e.removedPaths
-	e.removedPaths = nil
-	recoveryActivity := map[string]bool{}
-	for id := range e.recoveryRequested {
-		recoveryActivity[id] = true
+	previousDevices := e.state.Devices
+	devices, discoverErr := scanned, e.cachedError
+	if !scanNow {
+		devices = append([]Device(nil), previousDevices...)
 	}
-	e.recoveryRequested = map[string]bool{}
-	refreshBattery = refreshBattery || len(recoveryActivity) > 0
-	activityOnly := len(recoveryActivity) > 0 && !scanNow
 	e.state.Foreground = proc
 	e.state.Conflicts = conflict
 	e.state.Error = ""
 	if discoverErr != nil {
 		e.state.Error = "离线"
 	}
-	if e.captureBrand != "" && time.Now().UnixMilli() >= e.state.CaptureUntil {
+	if e.captureProfile != "" && time.Now().UnixMilli() >= e.state.CaptureUntil {
 		if fgErr != nil {
 			e.event("捕获失败：无法读取前台程序")
 		} else {
 			next := Clone(e.state.Config)
-			_ = next.Bind(proc, e.captureProfile)
-			if err := next.Validate(); err != nil {
+			if err := next.BindScoped(proc, "", e.captureProfile); err != nil {
+				e.event("捕获失败：" + err.Error())
+			} else if err := next.Validate(); err != nil {
 				e.event(err.Error())
 			} else if err := SaveConfig(e.path, next); err != nil {
 				e.event("保存失败：" + err.Error())
 			} else {
 				e.state.Config = next
+				e.invalidateDriftLocked()
+				e.configChanged = true
 				e.event("已添加关联程序：" + proc)
 			}
 		}
-		e.captureBrand = ""
+		e.captureProfile = ""
 		e.state.CaptureUntil = 0
 	}
 
-	previous := map[string]Device{}
-	previousDevices := append([]Device(nil), e.state.Devices...)
+	previous := make(map[string]Device, len(previousDevices))
 	for _, d := range previousDevices {
 		previous[d.ID] = d
 	}
@@ -393,177 +441,190 @@ func (e *Engine) step(force bool) {
 			}
 		}
 	}
-	nextTargets := map[string]bool{}
-	for id := range e.recoveryTargets {
-		nextTargets[id] = true
-	}
-	if discoverErr != nil {
-		for _, d := range devices {
-			nextTargets[d.ID] = true
-		}
-	}
+	nextTargets := make(map[string]bool, len(e.recoveryTargets))
+	auto := e.state.Config.AutoEnabled
+	reader, _ := e.hw.(settingsReader)
+	refresher, _ := e.hw.(identityRefresher)
+	configChanged := e.configChanged
+	e.configChanged = false
 
-	present := map[string]bool{}
+	present := make(map[string]bool, len(devices))
 	for i := range devices {
 		d := &devices[i]
-		present[d.ID] = true
-		old, hadOld := previous[d.ID]
+		id := d.ID
+		present[id] = true
+		old, hadOld := previous[id]
+		activity := recoveryActivity[id]
+		if activity && auto && !conflict[d.Brand] && discoverErr == nil && d.IdentityStatus != IdentityCurrent && refresher != nil {
+			*d = refresher.RefreshIdentity(*d)
+		}
 		if mergeMouseIdentity(d, old) {
 			// A different mouse on the same receiver needs independent readback.
-			delete(e.last, d.ID)
-			delete(e.batteryAt, d.ID)
-			old.Battery = nil
-			old.Charging = false
-			old.Applied = nil
-			d.Applied = nil
+			delete(e.last, id)
+			delete(e.batteryAt, id)
+			delete(e.applyFailures, id)
+			old.Battery, old.Charging, old.Applied = nil, false, nil
+		}
+		d.Battery, d.Charging, d.Applied = old.Battery, old.Charging, old.Applied
+		if conflict[d.Brand] {
+			d.Status = "其他配置工具正在运行，已暂停设备通信"
+			delete(e.last, id)
+			delete(e.batteryAt, id)
+			continue
+		}
+		if discoverErr != nil || d.IdentityStatus == IdentityDisconnected || (identityAsleep(*d) && !activity) {
+			d.Status = "离线"
+			if discoverErr == nil {
+				d.Applied = nil
+				delete(e.last, id)
+			}
+			if auto {
+				nextTargets[id] = true
+			}
+			continue
+		}
+		if auto && e.recoveryTargets[id] && !scanNow && !activity {
+			d.Status = old.Status
+			nextTargets[id] = true
+			continue
 		}
 		p, kind := e.state.Config.Resolve(*d, proc)
+		if fgErr != nil && hadOld {
+			kind = old.Profile
+		}
 		d.Profile = kind
 		d.Status = "自动切换已暂停"
-		if !e.state.Config.AutoEnabled {
-			delete(nextTargets, d.ID)
+		markOffline := func() {
+			d.Status = "离线"
+			d.Applied = nil
+			if d.MouseModel != "" {
+				d.IdentityStatus = IdentityCached
+			} else {
+				d.IdentityStatus = IdentityUnavailable
+			}
+			delete(e.last, id)
+			if auto {
+				nextTargets[id] = true
+			}
 		}
-		blocked := activityOnly && !recoveryActivity[d.ID]
-		blocked = blocked || (e.recoveryTargets[d.ID] && !recoveryActivity[d.ID] && !scanNow)
-		if _, applied := e.last[d.ID]; applied && !blocked && !conflict[d.Brand] && discoverErr == nil {
+		readObserved := func(actual Parameters) {
+			confirmOnline(d, refresher != nil)
+			d.Applied = &actual
+			delete(nextTargets, id)
+			delete(e.recoveryLastNano, id)
+		}
+		if _, applied := e.last[id]; applied && auto && fgErr == nil {
 			for path := range removedPaths {
 				if !recoveryPathMatches(d.path, path) {
 					continue
 				}
-				// A real same-path reconnect may reset firmware. When it kept
-				// the requested values, even this notification needs no Apply.
-				if reader, ok := e.hw.(interface {
-					ReadSettings(Device) (Parameters, error)
-				}); ok {
+				// A same-path reconnect may reset firmware, but identical
+				// observed settings need no second Apply.
+				delete(e.last, id)
+				if reader != nil {
 					actual, err := reader.ReadSettings(*d)
 					if err != nil {
-						delete(e.last, d.ID)
-						nextTargets[d.ID] = true
-						blocked = true
-						d.Applied = nil
-						old.Applied = nil
-					} else if sameParameters(d.Brand, actual, p) {
-						e.last[d.ID] = p
+						markOffline()
 					} else {
-						delete(e.last, d.ID)
+						readObserved(actual)
+						if matchesParameters(d.Brand, actual, p) {
+							e.last[id] = applyCache{want: p}
+						}
 					}
-				} else {
-					delete(e.last, d.ID)
 				}
 				break
 			}
+			if d.Status == "离线" {
+				continue
+			}
 		}
-		if conflict[d.Brand] {
-			d.Status = "其他配置工具正在运行，已暂停设备通信"
-			delete(e.last, d.ID)
-			delete(e.batteryAt, d.ID)
-			delete(nextTargets, d.ID)
-		} else if discoverErr != nil {
-			d.Status = "离线"
-			if hadOld {
-				d.Battery = old.Battery
-				d.Charging = old.Charging
-				d.Applied = old.Applied
+		batteryInterval := 5 * time.Minute
+		if e.visible.Load() {
+			batteryInterval = time.Minute
+		}
+		if (scanNow || activity) && (statusRefresh || activity || time.Since(e.batteryAt[id]) >= batteryInterval) {
+			if battery, charging := e.hw.Battery(*d); battery != nil {
+				d.Battery, d.Charging = battery, charging
 			}
-		} else if d.IdentityStatus == IdentityDisconnected {
-			d.Status = "离线"
-			if e.state.Config.AutoEnabled {
-				nextTargets[d.ID] = true
-			}
-		} else if d.Brand == "endgame" && d.IdentityStatus != IdentityCurrent && !recoveryActivity[d.ID] {
-			// OP1w is considered present only after its settings can be read.
-			// Do not send an apply command to an unavailable control interface.
-			d.Status = "离线"
-			if e.state.Config.AutoEnabled {
-				nextTargets[d.ID] = true
-			}
-		} else if blocked {
-			d.Battery = old.Battery
-			d.Charging = old.Charging
-			d.Applied = old.Applied
-			if old.Applied != nil {
-				d.Status = "已应用"
-			} else {
-				d.Status = "离线"
-			}
-		} else {
-			d.Battery = old.Battery
-			d.Charging = old.Charging
-			d.Applied = old.Applied
-			batteryInterval := 5 * time.Minute
-			if e.visible.Load() {
-				batteryInterval = time.Minute
-			}
-			if refreshBattery && (statusRefresh || time.Since(e.batteryAt[d.ID]) >= batteryInterval) {
-				d.Battery, d.Charging = e.hw.Battery(*d)
-				e.queries.Add(1)
-				e.batteryAt[d.ID] = time.Now()
-			}
-			if e.state.Config.AutoEnabled && fgErr == nil {
-				last, ok := e.last[d.ID]
-				if recoveryActivity[d.ID] || !ok || !sameParameters(d.Brand, last, p) {
-					e.writes.Add(1)
-					if err := e.hw.Apply(*d, p); err != nil {
-						nextTargets[d.ID] = true
-						d.Status = "应用失败：" + err.Error()
-						delete(e.last, d.ID)
-						if d.Status != old.Status {
-							e.event(d.Name + " · " + d.Status)
-						}
-					} else {
-						e.last[d.ID] = p
-						applied := p
-						d.Applied = &applied
-						if d.Brand == "endgame" {
-							d.IdentityStatus = IdentityCurrent
-						}
-						delete(nextTargets, d.ID)
-						delete(e.recoveryLastNano, d.ID)
-						e.event(fmt.Sprintf("%s → %s · %d Hz", d.Name, kind, p.Poll))
+			e.queries.Add(1)
+			e.batteryAt[id] = time.Now()
+		}
+		// A refresh alone observes. A simultaneous configuration, foreground,
+		// or reconnect event may still require an automatic write.
+		observeOnly := statusRefresh && reader != nil && !activity && !requested && !force && !firstScan && !configChanged && (!hadOld || old.Profile == kind || fgErr != nil)
+		appliedNow := false
+		applyFailed := false
+		if auto && fgErr == nil && !observeOnly {
+			cached, ok := e.last[id]
+			if activity || !ok || !sameParameters(d.Brand, cached.want, p) || (cached.driftProfile != "" && cached.driftProfile != kind) {
+				e.writes.Add(1)
+				if err := e.hw.Apply(*d, p); err != nil {
+					nextTargets[id] = true
+					applyFailed = true
+					d.Status = "应用失败：" + err.Error()
+					d.Applied = nil
+					delete(e.last, id)
+					if e.applyFailures[id] != d.Status {
+						e.applyFailures[id] = d.Status
+						e.event(d.Name + " · " + d.Status)
 					}
 				} else {
+					e.last[id] = applyCache{want: p}
+					readObserved(p)
+					appliedNow = true
 					d.Status = "已应用"
+					delete(e.applyFailures, id)
+					e.event(fmt.Sprintf("%s → %s · %d Hz", d.Name, kind, p.Poll))
 				}
-			} else if e.state.Config.AutoEnabled {
-				d.Status = "等待可识别的前台程序"
+			} else {
+				d.Status = "已应用"
 			}
-			if statusRefresh {
-				if reader, ok := e.hw.(interface {
-					ReadSettings(Device) (Parameters, error)
-				}); ok {
-					actual, err := reader.ReadSettings(*d)
-					if err != nil {
-						d.Status = "离线"
-						d.Applied = nil
-						if d.Brand == "endgame" {
-							nextTargets[d.ID] = true
-							delete(e.last, d.ID)
+		} else if auto && fgErr != nil {
+			d.Status = "等待可识别的前台程序"
+		}
+		if statusRefresh && reader != nil && !appliedNow {
+			actual, err := reader.ReadSettings(*d)
+			if err != nil {
+				markOffline()
+			} else {
+				if applyFailed {
+					// Reading a responsive mouse does not resolve a failed write.
+					confirmOnline(d, refresher != nil)
+					d.Applied = &actual
+					continue
+				}
+				readObserved(actual)
+				if auto {
+					if fgErr == nil {
+						d.Status = "已应用"
+					}
+					cached, ok := e.last[id]
+					if !ok && observeOnly && fgErr == nil {
+						cached, ok = applyCache{want: p}, true
+					}
+					if ok {
+						cached.driftProfile = ""
+						if !matchesParameters(d.Brand, actual, cached.want) {
+							cached.driftProfile = kind
 						}
-						if d.MouseModel != "" {
-							d.IdentityStatus = IdentityCached
-						} else {
-							d.IdentityStatus = IdentityUnavailable
-						}
-					} else {
-						d.Applied = &actual
+						e.last[id] = cached
 					}
 				}
 			}
 		}
-		if d.IdentityStatus == IdentityUnavailable || d.IdentityStatus == IdentityCached {
+		if identityAsleep(*d) {
 			d.Status = "离线"
+			if auto {
+				nextTargets[id] = true
+			}
 		}
 	}
-	for id := range e.last {
+	for id := range previous {
 		if !present[id] {
 			delete(e.last, id)
 			delete(e.batteryAt, id)
 			delete(e.recoveryLastNano, id)
-		}
-	}
-	for id := range nextTargets {
-		if !present[id] {
-			delete(nextTargets, id)
+			delete(e.applyFailures, id)
 		}
 	}
 	e.state.Devices = devices
@@ -610,7 +671,10 @@ func (e *Engine) ApplyManual(id, kind string) error {
 			return err
 		}
 		e.writes.Add(1)
-		e.last[id] = params
+		e.last[id] = applyCache{want: params}
+		_, canRefresh := e.hw.(identityRefresher)
+		confirmOnline(d, canRefresh)
+		delete(e.applyFailures, id)
 		d.Applied = &params
 		d.Status = "手动应用成功"
 		d.Profile = kind

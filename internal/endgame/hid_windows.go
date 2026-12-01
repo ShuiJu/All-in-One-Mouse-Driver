@@ -4,6 +4,7 @@ package endgame
 
 import (
 	"fmt"
+	"mousehub/internal/platform"
 	"syscall"
 	"unsafe"
 )
@@ -61,10 +62,8 @@ var (
 	procSetupDiGetDeviceInterfaceDetailW_HID = setupapiHID.NewProc("SetupDiGetDeviceInterfaceDetailW")
 	procSetupDiDestroyDeviceInfoList_HID     = setupapiHID.NewProc("SetupDiDestroyDeviceInfoList")
 
-	procHidDGetHidGuid_HID            = hidDLLHID.NewProc("HidD_GetHidGuid")
-	procHidDGetAttributes_HID         = hidDLLHID.NewProc("HidD_GetAttributes")
-	procHidDGetManufacturerString_HID = hidDLLHID.NewProc("HidD_GetManufacturerString")
-	procHidDGetProductString_HID      = hidDLLHID.NewProc("HidD_GetProductString")
+	procHidDGetHidGuid_HID    = hidDLLHID.NewProc("HidD_GetHidGuid")
+	procHidDGetAttributes_HID = hidDLLHID.NewProc("HidD_GetAttributes")
 
 	procHidDSetFeature_HID        = hidDLLHID.NewProc("HidD_SetFeature")
 	procHidDGetFeature_HID        = hidDLLHID.NewProc("HidD_GetFeature")
@@ -72,9 +71,8 @@ var (
 	procHidDFreePreparsedData_HID = hidDLLHID.NewProc("HidD_FreePreparsedData")
 	procHidPGetCaps_HID           = hidDLLHID.NewProc("HidP_GetCaps")
 
-	procCreateFileW_HID  = k32HID.NewProc("CreateFileW")
-	procCloseHandle_HID  = k32HID.NewProc("CloseHandle")
-	procGetLastError_HID = k32HID.NewProc("GetLastError")
+	procCreateFileW_HID = k32HID.NewProc("CreateFileW")
+	procCloseHandle_HID = k32HID.NewProc("CloseHandle")
 )
 
 const (
@@ -100,19 +98,13 @@ func detailCbSizeW() uint32 {
 const detailDevicePathOffset = 4
 
 type DeviceInfo struct {
-	Path         string
-	VID          uint16
-	PID          uint16
-	Manufacturer string
-	Product      string
-	FeatureLen   uint16
-	Usage        uint16
-	UsagePage    uint16
-}
-
-func lastErrno() syscall.Errno {
-	r1, _, _ := procGetLastError_HID.Call()
-	return syscall.Errno(r1)
+	Path        string
+	VID         uint16
+	PID         uint16
+	FeatureLen  uint16
+	Usage       uint16
+	UsagePage   uint16
+	ContainerID string
 }
 
 func openHIDPath(path string) (syscall.Handle, error) {
@@ -132,7 +124,7 @@ func openHIDPath(path string) (syscall.Handle, error) {
 	if h != 0 && h != uintptr(syscall.InvalidHandle) {
 		return syscall.Handle(h), nil
 	}
-	h2, _, _ := procCreateFileW_HID.Call(
+	h2, _, err := procCreateFileW_HID.Call(
 		uintptr(unsafe.Pointer(p16)),
 		uintptr(GENERIC_WRITE),
 		uintptr(FILE_SHARE_READ|FILE_SHARE_WRITE),
@@ -144,7 +136,7 @@ func openHIDPath(path string) (syscall.Handle, error) {
 	if h2 != 0 && h2 != uintptr(syscall.InvalidHandle) {
 		return syscall.Handle(h2), nil
 	}
-	return 0, fmt.Errorf("CreateFileW failed: %s (%v)", path, lastErrno())
+	return 0, fmt.Errorf("CreateFileW failed: %s: %w", path, err)
 }
 
 func openHIDPathForQuery(path string) (syscall.Handle, error) {
@@ -152,7 +144,7 @@ func openHIDPathForQuery(path string) (syscall.Handle, error) {
 	if err != nil {
 		return 0, err
 	}
-	h, _, _ := procCreateFileW_HID.Call(
+	h, _, err := procCreateFileW_HID.Call(
 		uintptr(unsafe.Pointer(p16)),
 		0,
 		uintptr(FILE_SHARE_READ|FILE_SHARE_WRITE),
@@ -164,7 +156,7 @@ func openHIDPathForQuery(path string) (syscall.Handle, error) {
 	if h != 0 && h != uintptr(syscall.InvalidHandle) {
 		return syscall.Handle(h), nil
 	}
-	return 0, fmt.Errorf("CreateFileW(query) failed: %s (%v)", path, lastErrno())
+	return 0, fmt.Errorf("CreateFileW(query) failed: %s: %w", path, err)
 }
 
 func closeHandle(h syscall.Handle) {
@@ -177,35 +169,22 @@ func hidGuid() GUID {
 	return g
 }
 
-func utf16FromPtr(p *uint16) string {
-	if p == nil {
+func devicePathFromDetail(buf []byte, required uint32) string {
+	if required < detailDevicePathOffset+2 || uint(required) > uint(len(buf)) {
 		return ""
 	}
-	var arr []uint16
-	for i := 0; ; i++ {
-		u := *(*uint16)(unsafe.Pointer(uintptr(unsafe.Pointer(p)) + uintptr(i*2)))
-		if u == 0 {
-			break
-		}
-		arr = append(arr, u)
-	}
-	return syscall.UTF16ToString(arr)
-}
-
-func hidGetString(h syscall.Handle, proc *syscall.LazyProc) string {
-	buf := make([]uint16, 256)
-	r1, _, _ := proc.Call(uintptr(h), uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)*2))
-	if r1 == 0 {
-		return ""
-	}
-	return syscall.UTF16ToString(buf)
+	path := unsafe.Slice((*uint16)(unsafe.Pointer(&buf[detailDevicePathOffset])), (int(required)-detailDevicePathOffset)/2)
+	return syscall.UTF16ToString(path)
 }
 
 func queryCaps(h syscall.Handle) (HIDP_CAPS, error) {
 	var pp uintptr
-	r1, _, _ := procHidDGetPreparsedData_HID.Call(uintptr(h), uintptr(unsafe.Pointer(&pp)))
-	if r1 == 0 || pp == 0 {
-		return HIDP_CAPS{}, fmt.Errorf("HidD_GetPreparsedData failed: %v", lastErrno())
+	r1, _, err := procHidDGetPreparsedData_HID.Call(uintptr(h), uintptr(unsafe.Pointer(&pp)))
+	if r1 == 0 {
+		return HIDP_CAPS{}, fmt.Errorf("HidD_GetPreparsedData failed: %w", err)
+	}
+	if pp == 0 {
+		return HIDP_CAPS{}, fmt.Errorf("HidD_GetPreparsedData returned no data")
 	}
 	defer procHidDFreePreparsedData_HID.Call(pp)
 
@@ -231,14 +210,10 @@ func queryDeviceInfo(path string) (DeviceInfo, bool) {
 		return DeviceInfo{}, false
 	}
 
-	manu := hidGetString(h, procHidDGetManufacturerString_HID)
-	prod := hidGetString(h, procHidDGetProductString_HID)
-
 	caps, _ := queryCaps(h)
 
 	return DeviceInfo{
 		Path: path, VID: attr.VendorID, PID: attr.ProductID,
-		Manufacturer: manu, Product: prod,
 		FeatureLen: caps.FeatureReportByteLength, Usage: caps.Usage, UsagePage: caps.UsagePage,
 	}, true
 }
@@ -246,12 +221,12 @@ func queryDeviceInfo(path string) (DeviceInfo, bool) {
 func EnumerateDevices() ([]DeviceInfo, error) {
 	g := hidGuid()
 
-	hDevInfo, _, _ := procSetupDiGetClassDevsW_HID.Call(
+	hDevInfo, _, err := procSetupDiGetClassDevsW_HID.Call(
 		uintptr(unsafe.Pointer(&g)), 0, 0,
 		uintptr(DIGCF_PRESENT|DIGCF_DEVICEINTERFACE),
 	)
 	if hDevInfo == 0 || hDevInfo == uintptr(syscall.InvalidHandle) {
-		return nil, fmt.Errorf("SetupDiGetClassDevsW failed: %v", lastErrno())
+		return nil, fmt.Errorf("SetupDiGetClassDevsW failed: %w", err)
 	}
 	defer procSetupDiDestroyDeviceInfoList_HID.Call(hDevInfo)
 
@@ -267,10 +242,10 @@ func EnumerateDevices() ([]DeviceInfo, error) {
 			uintptr(unsafe.Pointer(&ifData)),
 		)
 		if r1 == 0 {
-			if errno, ok := eEnum.(syscall.Errno); ok && errno == ERROR_NO_MORE_ITEMS {
+			if eEnum == ERROR_NO_MORE_ITEMS {
 				break
 			}
-			break
+			return nil, fmt.Errorf("SetupDiEnumDeviceInterfaces failed at index %d: %w", idx, eEnum)
 		}
 
 		var required uint32
@@ -281,12 +256,14 @@ func EnumerateDevices() ([]DeviceInfo, error) {
 			uintptr(unsafe.Pointer(&required)),
 			0,
 		)
-		if required == 0 {
+		if required < detailDevicePathOffset+2 {
 			continue
 		}
 
 		buf := make([]byte, required)
 		*(*uint32)(unsafe.Pointer(&buf[0])) = detailCbSizeW()
+		devInfo := platform.SetupDeviceInfo{}
+		devInfo.Size = uint32(unsafe.Sizeof(devInfo))
 
 		r2, _, _ := procSetupDiGetDeviceInterfaceDetailW_HID.Call(
 			hDevInfo,
@@ -294,14 +271,13 @@ func EnumerateDevices() ([]DeviceInfo, error) {
 			uintptr(unsafe.Pointer(&buf[0])),
 			uintptr(required),
 			uintptr(unsafe.Pointer(&required)),
-			0,
+			uintptr(unsafe.Pointer(&devInfo)),
 		)
 		if r2 == 0 {
 			continue
 		}
 
-		pathPtr := (*uint16)(unsafe.Pointer(uintptr(unsafe.Pointer(&buf[0])) + detailDevicePathOffset))
-		path := utf16FromPtr(pathPtr)
+		path := devicePathFromDetail(buf, required)
 		if path == "" {
 			continue
 		}
@@ -313,6 +289,7 @@ func EnumerateDevices() ([]DeviceInfo, error) {
 
 		// Accept only the OP1w normal-mode configuration collection.
 		if IsControlDevice(info) {
+			info.ContainerID = platform.DeviceContainerID(hDevInfo, &devInfo)
 			out = append(out, info)
 		}
 	}

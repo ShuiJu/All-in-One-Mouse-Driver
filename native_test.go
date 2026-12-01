@@ -1,12 +1,32 @@
 package main
 
 import (
+	"encoding/binary"
 	"mousehub/internal/hub"
+	"runtime"
 	"strings"
 	"syscall"
 	"testing"
 	"unsafe"
 )
+
+func TestRawInputUINTFailed(t *testing.T) {
+	for _, tc := range []struct {
+		result uintptr
+		failed bool
+	}{
+		// Win64 zero-extends the UINT error. Zero is a successful size query.
+		{0x00000000FFFFFFFF, true},
+		{^uintptr(0), true},
+		{0, false},
+		{24, false},
+		{0x00000000FFFFFFFE, false},
+	} {
+		if got := rawInputUINTFailed(tc.result); got != tc.failed {
+			t.Errorf("rawInputUINTFailed(%#x) = %t, want %t", tc.result, got, tc.failed)
+		}
+	}
+}
 
 func TestDeviceRemovalNotificationCarriesOnlyItsInterfacePath(t *testing.T) {
 	path := `\\?\hid#vid_3367&pid_1970&mi_02#receiver-a`
@@ -14,18 +34,47 @@ func TestDeviceRemovalNotificationCarriesOnlyItsInterfacePath(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	buf := make([]uint32, (28+len(encoded)*2+3)/4)
-	buf[0], buf[1] = uint32(28+len(encoded)*2), 5
-	copy(unsafe.Slice((*uint16)(unsafe.Pointer(uintptr(unsafe.Pointer(&buf[0]))+28)), len(encoded)), encoded)
-	if got := deviceNotificationPath(uintptr(unsafe.Pointer(&buf[0]))); got != path {
-		t.Fatalf("notification path=%q", got)
+	const (
+		nameOffset = 28 // DEV_BROADCAST_DEVICEINTERFACE_W.dbcc_name
+		oversized  = 65538
+	)
+	// Back even the oversized case with readable memory, so a missing size
+	// check would fail the assertion without reading past the fixture.
+	buf := make([]byte, nameOffset, oversized)
+	for _, c := range encoded {
+		buf = binary.LittleEndian.AppendUint16(buf, c)
 	}
-	buf[1] = 2
-	if got := deviceNotificationPath(uintptr(unsafe.Pointer(&buf[0]))); got != "" {
-		t.Fatal("non-interface notification parsed as HID path")
+	nameEnd := uint32(len(buf))
+	buf = binary.LittleEndian.AppendUint16(buf, 'x') // Ignore data after NUL.
+	size := uint32(len(buf))
+	buf = buf[:oversized]
+	// The native copy takes a numeric address, so pin the Go fixture across it.
+	var pinned runtime.Pinner
+	pinned.Pin(&buf[0])
+	defer pinned.Unpin()
+	for _, tc := range []struct {
+		name             string
+		size, deviceType uint32
+		want             string
+	}{
+		{"interface", size, 5, path},
+		{"non-interface", size, 2, ""},
+		{"short", nameOffset + 1, 5, ""},
+		{"oversized", oversized, 5, ""},
+		{"NUL outside advertised size", nameEnd - 2, 5, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			binary.LittleEndian.PutUint32(buf, tc.size)
+			binary.LittleEndian.PutUint32(buf[4:], tc.deviceType)
+			if got := deviceNotificationPath(uintptr(unsafe.Pointer(&buf[0]))); got != tc.want {
+				t.Errorf("notification path = %q, want %q", got, tc.want)
+			}
+		})
 	}
-	if deviceNotificationPath(0) != "" {
-		t.Fatal("empty notification parsed as path")
+	for _, addr := range []uintptr{0, 1} { // Absent and unreadable payloads.
+		if got := deviceNotificationPath(addr); got != "" {
+			t.Errorf("notification at %#x returned path %q", addr, got)
+		}
 	}
 }
 
@@ -105,7 +154,7 @@ func TestEndgamePresetsKeepLODAndSetAllControls(t *testing.T) {
 }
 func TestEndgameSummaryIncludesAllControls(t *testing.T) {
 	s := endgameSummary(hub.Parameters{LOD: 10, Mode: "competitive", Poll: 4000, MotionSync: false, PowerSaving: 0, DeepSleep: 3})
-	for _, want := range []string{"LOD 1.0 mm", "4000 Hz", "最高帧数开启", "Motion Sync 关闭", "省电关闭", "深度休眠3 分钟"} {
+	for _, want := range []string{"LOD 1.0 mm", "4000 Hz", "最高帧数 开启", "移动同步 关", "省电 关闭", "深度休眠 3 分钟"} {
 		if !strings.Contains(s, want) {
 			t.Fatalf("summary %q missing %q", s, want)
 		}

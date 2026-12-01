@@ -15,11 +15,11 @@ func legacyProcesses() map[string]bool {
 	return platform.LegacyProcesses()
 }
 
-type readOnlyHardware struct{}
+type readOnlyHardware struct{ allBrands bool }
 
-func (readOnlyHardware) Discover() ([]hub.Device, error) {
+func (h readOnlyHardware) Discover() ([]hub.Device, error) {
 	battery, _ := (readOnlyHardware{}).Battery(hub.Device{})
-	return []hub.Device{{
+	devices := []hub.Device{{
 		ID:             "endgame-qa-op1w-4k-v2",
 		Brand:          "endgame",
 		Name:           "Endgame Gear OP1w 4K v2",
@@ -29,7 +29,14 @@ func (readOnlyHardware) Discover() ([]hub.Device, error) {
 		IdentityCode:   "OP1W-4K-V2-QA",
 		IdentitySource: "隔离 UI 验证设备",
 		Status:         "隔离验证：不会写入硬件",
-	}}, nil
+	}}
+	if h.allBrands {
+		devices = append(devices,
+			hub.Device{ID: "lamzu-qa-inca", Brand: "lamzu", Name: "LAMZU 8K Receiver", MouseModel: "LAMZU INCA", MousePID: 9, IdentityStatus: hub.IdentityCurrent, TrajectorySupported: true, Battery: battery},
+			hub.Device{ID: "vaxee-qa-e1", Brand: "vaxee", Name: "VAXEE E1", MouseModel: "VAXEE E1", MousePID: 0x1010, IdentityStatus: hub.IdentityCurrent, Battery: battery},
+		)
+	}
+	return devices, nil
 }
 func (readOnlyHardware) Apply(hub.Device, hub.Parameters) error {
 	return fmt.Errorf("UI 验证模式不写入设备")

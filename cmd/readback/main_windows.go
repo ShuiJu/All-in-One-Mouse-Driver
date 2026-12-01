@@ -3,18 +3,29 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"os"
+	"strings"
+
 	"mousehub/internal/endgame"
 	"mousehub/internal/lamzu"
 	"mousehub/internal/vaxee"
 )
 
 func main() {
-	out := map[string]any{}
-	ld, _ := lamzu.FindOneLamzuDevice()
-	ls := []lamzu.LamzuDeviceInfo{ld}
+	out := report{Devices: []deviceReadback{}}
+	ls, err := lamzu.EnumerateLamzuDevices()
+	out.addDiscoveryError("lamzu", err)
+	seen := map[string]bool{}
 	for _, d := range ls {
-		if d.FeatureLen < 10 {
+		path := strings.ToLower(d.Path)
+		if !lamzu.IsControlDevice(d) || seen[path] {
 			continue
+		}
+		seen[path] = true
+		identity, err := lamzu.ReadIdentity(d)
+		entry := deviceReadback{Brand: "lamzu", Path: d.Path, Model: identity.Model}
+		if err != nil {
+			entry.Error = err.Error()
 		}
 		pages := map[string]string{}
 		for _, cmd := range []byte{0x80, 0x89, 0x8b, 0x93, 0x87} {
@@ -25,12 +36,21 @@ func main() {
 				pages[fmt.Sprintf("%02x", cmd)] = fmt.Sprintf("%x", b[:min(12, len(b))])
 			}
 		}
-		out["LAMZU"] = pages
-		break
+		entry.Pages = pages
+		out.Devices = append(out.Devices, entry)
 	}
-	vs, _ := vaxee.SelectAllVaxeeControlPaths()
+	vs, err := vaxee.EnumerateVaxeeDevices()
+	out.addDiscoveryError("vaxee", err)
+	if len(vs) > 0 {
+		vs, err = vaxee.SelectAllVaxeeControlPathsFrom(vs)
+		out.addDiscoveryError("vaxee", err)
+	}
 	for _, d := range vs {
-		identity, _ := vaxee.ReadIdentity(d)
+		identity, err := vaxee.ReadIdentity(d)
+		entry := deviceReadback{Brand: "vaxee", Path: d.Path, Model: identity.Model}
+		if err != nil {
+			entry.Error = err.Error()
+		}
 		pages := map[string]string{}
 		for _, cmd := range []byte{0x07, 0x08, 0x13} {
 			b, err := vaxee.QuerySetting(d, cmd)
@@ -40,21 +60,26 @@ func main() {
 				pages[fmt.Sprintf("%02x", cmd)] = fmt.Sprintf("%x", b[:min(12, len(b))])
 			}
 		}
-		out[identity.Model] = pages
+		entry.Pages = pages
+		out.Devices = append(out.Devices, entry)
 	}
 	es, err := endgame.EnumerateDevices()
-	if err != nil {
-		out["Endgame Gear"] = err.Error()
-	}
-	for i, d := range es {
-		key := fmt.Sprintf("OP1w 4K v2 #%d", i+1)
+	out.addDiscoveryError("endgame", err)
+	for _, d := range es {
+		entry := deviceReadback{Brand: "endgame", Path: d.Path, Model: "OP1w 4K v2"}
 		s, err := endgame.ReadSettings(d)
 		if err != nil {
-			out[key] = err.Error()
+			entry.Error = err.Error()
 		} else {
-			out[key] = s
+			entry.Settings = &s
 		}
+		out.Devices = append(out.Devices, entry)
 	}
-	b, _ := json.MarshalIndent(out, "", "  ")
-	fmt.Println(string(b))
+	out.sortDevices()
+	enc := json.NewEncoder(os.Stdout)
+	enc.SetIndent("", "  ")
+	if err := enc.Encode(out); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
 }

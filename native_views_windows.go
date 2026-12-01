@@ -16,23 +16,20 @@ var uiPages = [...]struct{ id, hitID, title, icon string }{
 type uiSceneText struct {
 	profileTrigger                string
 	activeProfile, conflictNotice string
-	deviceTitle, identityTitle    string
-	deviceBattery, batteryPercent string
-	deviceCount, devicePages      string
-	homeSummary                   [3]string
-	lodTrigger                    string
-	devices                       [devicesPerPage]uiDeviceText
-	profileCount, programCount    string
-	profilePages, programPages    string
-	profiles                      [5]uiProfileText
-	programs                      [8]uiProgramText
-	tuningSummary                 []string
-	inputs                        [uiEditCount]string
+	deviceTitle                   string
+	uiDeviceSceneText
+	lodTrigger                 string
+	sleepDuration              string
+	programCount               string
+	profilePages, programPages string
+	profiles                   [5]uiProfileText
+	programs                   [8]uiProgramText
+	tuningSummary              []string
+	inputs                     [uiEditCount]string
 }
 
-type uiDeviceText struct{ id, name, identity, battery string }
 type uiProfileText struct{ id, bound string }
-type uiProgramText struct{ id, deleteID, initial string }
+type uiProgramText struct{ id, deleteID, initial, brand string }
 
 func isDeviceView(view string) bool {
 	return view == "performance" || view == "parameters" || view == "overview"
@@ -60,6 +57,8 @@ func (u *nativeUI) layout() {
 		u.selectHomeDevice()
 	}
 	u.text = uiSceneText{}
+	u.text.activeProfile = u.activeProfileName()
+	u.text.conflictNotice = u.conflictNotice()
 	clear(u.hits)
 	clear(u.dropdowns)
 	clear(u.editSpecs)
@@ -67,8 +66,6 @@ func (u *nativeUI) layout() {
 	u.building = true
 	u.scene()
 	u.building = false
-	u.text.activeProfile = u.activeProfileName()
-	u.text.conflictNotice = u.conflictNotice()
 	if u.menuID != "" && u.activeDropdown() == nil {
 		u.menuID = ""
 	}
@@ -78,7 +75,7 @@ func (u *nativeUI) layout() {
 		u.moveHover(u.pointer)
 	}
 	if u.dragging {
-		u.dropProcess = u.dropAt(u.pointer)
+		u.dropProcess, u.dropBrand = u.dropAt(u.pointer)
 	}
 	u.updateWindowTitle(u.state)
 	u.repaint()
@@ -135,8 +132,7 @@ func (u *nativeUI) paintShell() {
 	u.rectFill(228, 63, uiWidth-228, 1, uiDivider)
 	u.grad(17, 22, 42, 42, 12, uiAccentTop, uiAccentBottom)
 	u.icon("mouse", 26, 31, 24, uiText)
-	u.label("Mouse Hub", 71, 22, 142, 28, 18, uiBold, uiText, 0)
-	u.label("原生低开销驱动面板", 71, 50, 142, 16, 11, 400, uiMuted, 0)
+	u.label("Mouse Hub", 71, 22, 142, 42, 19, uiBold, uiText, 0)
 	for i, page := range uiPages[:5] {
 		u.navItem(page.id, page.hitID, page.title, page.icon, 96+i*48, 42)
 	}
@@ -308,6 +304,14 @@ func (u *nativeUI) contextBar() {
 			noticeLeft = x + w + 12
 		}
 	}
+	if u.dirty && !u.busy && (u.view == "profiles" || (d != nil && isDeviceView(u.view))) {
+		const resetID = "header:reset"
+		right -= 84
+		if u.building {
+			u.hit(resetID, right, 13, 74, 38, u.discardEdits)
+		}
+		u.button(resetID, "重置", "", right, 13, 74, 38, uiNormal, true)
+	}
 	if u.building && u.view == "overview" && d == nil {
 		u.text.deviceTitle = "设备未连接"
 	}
@@ -334,6 +338,8 @@ func (u *nativeUI) paintPopup() {
 	}
 	x, y, w, h := d.panel()
 	rowW := d.rowWidth(w)
+	box := u.box(x, y, w, h)
+	u.canvas.drawSoftShadow(int(box.L), int(box.T), int(box.R-box.L), int(box.B-box.T), float32(u.unit(12)), float32(u.unit(12)), u.unit(5), 148)
 	u.round(x, y, w, h, 12, uiInputBG, uiHoverBorder)
 	for i, hit := range u.popupHits {
 		index := hit.row - 1

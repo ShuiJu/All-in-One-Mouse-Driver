@@ -6,7 +6,6 @@ import (
 )
 
 type legacyBrand struct {
-	Enabled   bool       `json:"enabled"`
 	Default   Parameters `json:"default"`
 	Game      Parameters `json:"game"`
 	Processes []string   `json:"processes"`

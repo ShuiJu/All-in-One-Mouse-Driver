@@ -62,21 +62,6 @@ func ReadTrajectory(dev LamzuDeviceInfo) (TrajectoryMode, error) {
 	return ParseTrajectoryReply(reply)
 }
 
-func ApplyTrajectory(dev LamzuDeviceInfo, mode TrajectoryMode) error {
-	if err := validateTrajectory(mode); err != nil {
-		return err
-	}
-	actual, err := selectedControlDevice(dev.Path)
-	if err != nil {
-		return err
-	}
-	dev = actual
-	if _, err := ReadTrajectory(dev); err != nil {
-		return err
-	}
-	return writeTrajectory(dev, mode)
-}
-
 func writeTrajectory(dev LamzuDeviceInfo, mode TrajectoryMode) error {
 	if err := sendFeatureReport(dev.Path, buildIncaCmdVal(0x1e, byte(mode), int(dev.FeatureLen))); err != nil {
 		return fmt.Errorf("LAMZU trajectory write failed: %w", err)

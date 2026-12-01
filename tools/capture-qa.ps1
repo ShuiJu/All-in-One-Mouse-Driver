@@ -171,7 +171,7 @@ if ([MouseHubQACapture]::FindByClass($qaClass) -ne [IntPtr]::Zero) {
 # A fresh data directory avoids reusing a previous run's config, UI state or log.
 $data = Join-Path $qaDir ('data-' + [Guid]::NewGuid().ToString('N'))
 [void][IO.Directory]::CreateDirectory($data)
-# internal/hub/config.go DefaultConfig: daily/game, with three QA-only bindings.
+# Daily and Game presets, with scoped and global QA-only bindings.
 # Keep this fixture ASCII for Windows PowerShell 5.1 and write JSON without a BOM.
 $config = @'
 {
@@ -193,6 +193,9 @@ $config = @'
   ],
   "bindings": [
     { "process": "cs2.exe", "profileID": "game" },
+    { "process": "cs2.exe", "brand": "lamzu", "profileID": "daily" },
+    { "process": "cs2.exe", "brand": "vaxee", "profileID": "game" },
+    { "process": "cs2.exe", "brand": "endgame", "profileID": "game" },
     { "process": "valorant.exe", "profileID": "game" },
     { "process": "apex.exe", "profileID": "daily" }
   ]
@@ -203,7 +206,7 @@ $config = @'
 $process = $null
 try {
     # Start-Process joins ArgumentList into a command line; quote the absolute data path.
-    $process = Start-Process -FilePath $exe -ArgumentList ('--qa --data "{0}"' -f $data) `
+    $process = Start-Process -FilePath $exe -ArgumentList ('--qa --qa-all-brands --data "{0}"' -f $data) `
         -WorkingDirectory $data -PassThru
     $window = [IntPtr]::Zero
     $startup = [System.Diagnostics.Stopwatch]::StartNew()
@@ -227,6 +230,7 @@ try {
     # appQAView addresses pages and popup IDs, independent of geometry or registration order.
     $appQAView = 0x8006
     $appQASelect = 0x8007
+    $appQADevice = 0x8008
     $wmMouseWheel = 0x020A
     $wmClose = 0x0010
     $noPopup = 0
@@ -261,6 +265,16 @@ try {
     Save-QAImage '08-parameters-4000hz.png'
     Send-QAMessage $appQAView $parametersPage $profilePopup -RequireAck
     Send-QAMessage $appQASelect 0 -RequireAck # Daily
+
+    foreach ($fixture in @(@{ Device = 1; Brand = 'lamzu' }, @{ Device = 2; Brand = 'vaxee' })) {
+        Send-QAMessage $appQADevice $fixture.Device -RequireAck
+        foreach ($page in @(@{ Index = 0; Name = 'home' }, @{ Index = 1; Name = 'performance' }, @{ Index = $parametersPage; Name = 'parameters' })) {
+            Send-QAMessage $appQAView $page.Index $noPopup -RequireAck
+            Start-Sleep -Milliseconds 250
+            Save-QAImage ('{0}-{1}.png' -f $fixture.Brand, $page.Name)
+        }
+    }
+    Send-QAMessage $appQADevice 0 -RequireAck
 
     # Sample the same Profiles page with no popup before and after the normal tray hide.
     # Let paint/visibility changes settle before taking either idle interval.

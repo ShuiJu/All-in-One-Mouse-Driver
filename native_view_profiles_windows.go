@@ -4,10 +4,14 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"syscall"
 	"unicode/utf8"
+	"unsafe"
 
 	"mousehub/internal/hub"
 )
+
+var winOpenDataDirectory = shell32.NewProc("ShellExecuteW")
 
 func (u *nativeUI) viewProfiles() {
 	// A configuration import can remove the edited profile. Resolve the display
@@ -26,10 +30,6 @@ func (u *nativeUI) profileCards(current hub.Profile, found bool) {
 
 	u.card(256, 82, 996, 322, 16)
 	u.label("我的配置", 276, 99, 130, 36, 24, 700, uiText, 0)
-	if u.building {
-		u.text.profileCount = fmt.Sprintf("%d 份配置", profileCount)
-	}
-	u.chip(u.text.profileCount, 406, 107, 82, 22, uiMuted, uiSub)
 	const autoID = "profiles-auto"
 	const autoX, autoY, autoW, autoH = 692, 99, 222, 36
 	const switchW, switchH, switchGap = 38, 20, 10
@@ -61,16 +61,8 @@ func (u *nativeUI) profileCards(current hub.Profile, found bool) {
 		u.hit("profiles-new", 1049, 101, 69, 32, func() { u.newProfile(false) })
 	}
 	if u.building && !u.busy {
-		u.hit("profiles-import", 1125, 101, 50, 32, func() {
-			if u.validEdits() {
-				u.importConfig()
-			}
-		})
-		u.hit("profiles-export", 1182, 101, 50, 32, func() {
-			if u.validEdits() {
-				u.exportConfig()
-			}
-		})
+		u.hit("profiles-import", 1125, 101, 50, 32, u.importConfig)
+		u.hit("profiles-export", 1182, 101, 50, 32, u.exportConfig)
 	}
 	u.button("profiles-new", "＋ 新建", "", 1049, 101, 69, 32, uiPrimary, canAdd)
 	u.button("profiles-import", "导入", "", 1125, 101, 50, 32, uiNormal, !u.busy)
@@ -87,7 +79,11 @@ func (u *nativeUI) profileCards(current hub.Profile, found bool) {
 					bound++
 				}
 			}
-			*text = uiProfileText{"profile-card:" + id, fmt.Sprintf("%d 个程序", bound)}
+			boundLabel := "未关联程序"
+			if bound != 0 {
+				boundLabel = fmt.Sprintf("已关联 %d 个程序", bound)
+			}
+			*text = uiProfileText{"profile-card:" + id, boundLabel}
 		}
 		x, y := 279+j*192, 142
 		selected := id == current.ID
@@ -101,8 +97,7 @@ func (u *nativeUI) profileCards(current hub.Profile, found bool) {
 			u.chip("编辑中", x+110, y+10, 60, 22, uiAccentHover, 0x233E68)
 		}
 		u.label(p.Name, x+13, y+43, 156, 38, 19, 650, uiText, dtCenter)
-		u.label(text.bound, x+13, y+89, 156, 22, 12, 500, uiMuted, dtCenter)
-		u.label("拖动以绑定", x+13, y+112, 156, 17, 11, 400, uiDim, dtCenter)
+		u.label(text.bound, x+13, y+94, 156, 24, 12, 500, uiMuted, dtCenter)
 		if u.building && !u.busy {
 			u.hit(text.id, x, y, 182, 138, func() {
 				if !u.busy && id != u.editingProfile && u.validEdits() {
@@ -184,9 +179,9 @@ func (u *nativeUI) programBindings(profileID string, mutable bool) {
 		if u.building {
 			key := "program-card:" + b.Process + ":" + b.Brand
 			initial, _ := utf8.DecodeRuneInString(b.Process)
-			*text = uiProgramText{key, "delete:" + key, string(initial)}
+			*text = uiProgramText{id: key, deleteID: "delete:" + key, initial: string(initial), brand: brandDisplayName(b.Brand)}
 		}
-		target := u.dragging && u.dropProcess == b.Process
+		target := u.dragging && u.dropProcess == b.Process && u.dropBrand == b.Brand
 		fill, border := u.surface(text.id, target, mutable)
 		u.round(x, y, 228, 104, 12, fill, border)
 		if target {
@@ -194,25 +189,28 @@ func (u *nativeUI) programBindings(profileID string, mutable bool) {
 		}
 		u.round(x+12, y+15, 36, 36, 9, uiSelectedBG, 0)
 		u.label(text.initial, x+12, y+15, 36, 36, 18, 700, uiAccentHover, dtCenter)
-		u.label(b.Process, x+57, y+13, 128, 39, 15, 650, uiText, 0)
+		if text.brand != "" {
+			_, color := deviceBrandVisual(b.Brand)
+			u.label(b.Process, x+57, y+12, 128, 22, 15, 650, uiText, 0)
+			u.label(text.brand, x+57, y+34, 128, 18, 12, 600, color, 0)
+		} else {
+			u.label(b.Process, x+57, y+13, 128, 39, 15, 650, uiText, 0)
+		}
 		switch {
 		case target:
-			u.chip("松开绑定", x+57, y+60, 100, 25, uiText, uiAccentBottom)
+			u.chip("松开绑定", x+57, y+60, 149, 25, uiText, uiAccentBottom)
 		default:
 			if p, ok := u.config.Find(b.ProfileID); ok {
 				u.chip(p.Name, x+57, y+60, 149, 25, uiAccentHover, uiSelectedBG)
 			} else {
-				u.chip("未绑定", x+57, y+60, 70, 25, uiMuted, uiSub)
+				u.chip("未绑定", x+57, y+60, 149, 25, uiMuted, uiSub)
 			}
 		}
 		if u.building && mutable {
-			u.hit(text.id, x, y, 228, 104, func() { u.bindProgram(b.Process, profileID) }).process = b.Process
+			h := u.hit(text.id, x, y, 228, 104, func() { u.bindProgram(b.Process, b.Brand, profileID) })
+			h.process, h.brand = b.Process, b.Brand
 			// The overlapping delete control is registered last for hit precedence.
-			u.hit(text.deleteID, x+188, y+9, 30, 29, func() {
-				u.commitProfileEdit(func() {
-					u.config.Bindings = slices.DeleteFunc(u.config.Bindings, func(binding hub.Binding) bool { return binding.Process == b.Process })
-				})
-			})
+			u.hit(text.deleteID, x+188, y+9, 30, 29, func() { u.deleteProgramBinding(b.Process, b.Brand) })
 		}
 		fg := uiDim
 		if mutable && u.hot(text.deleteID) {
@@ -228,6 +226,9 @@ func (u *nativeUI) programBindings(profileID string, mutable bool) {
 
 func (u *nativeUI) profilePager(prevID, nextID string, target *int, label *string, count, size, x, y int) int {
 	last := max(0, (count-1)/size)
+	if last == 0 {
+		return 0
+	}
 	page := min(max(0, *target), last)
 	if u.building {
 		*label = fmt.Sprintf("%d / %d", page+1, last+1)
@@ -245,7 +246,7 @@ func (u *nativeUI) profilePager(prevID, nextID string, target *int, label *strin
 }
 
 func (u *nativeUI) deleteProfile(id string) {
-	if u.busy || !u.validEdits() {
+	if !u.readyToSave() {
 		return
 	}
 	if err := u.config.RemoveProfile(id); err != nil {
@@ -256,8 +257,27 @@ func (u *nativeUI) deleteProfile(id string) {
 	u.saveCollected()
 }
 
+func (u *nativeUI) bindProgram(process, brand, profileID string) {
+	if !u.readyToSave() {
+		return
+	}
+	if err := u.config.BindScoped(process, brand, profileID); err != nil {
+		u.fail(err)
+		return
+	}
+	u.saveCollected()
+}
+
+func (u *nativeUI) deleteProgramBinding(process, brand string) {
+	u.commitProfileEdit(func() {
+		u.config.Bindings = slices.DeleteFunc(u.config.Bindings, func(b hub.Binding) bool {
+			return b.Process == process && b.Brand == brand
+		})
+	})
+}
+
 func (u *nativeUI) commitProfileEdit(fn func()) {
-	if !u.busy && u.validEdits() {
+	if u.readyToSave() {
 		fn()
 		u.saveCollected()
 	}
@@ -274,7 +294,7 @@ func (u *nativeUI) captureProgram(id string) {
 		u.layout()
 		return
 	}
-	if !u.validEdits() {
+	if !u.readyToSave() {
 		return
 	}
 	c := hub.Clone(u.config)
@@ -288,24 +308,24 @@ func (u *nativeUI) captureProgram(id string) {
 
 func (u *nativeUI) viewSettings() {
 	u.card(256, 82, 416, 256, 16)
-	u.label("导入原有配置", 276, 102, 376, 36, 23, 700, uiText, 0)
-	u.label("读取前身工具的 .conf 文件，不修改源文件", 276, 144, 376, 24, 13, 500, uiMuted, 0)
+	u.label("迁移旧版配置", 276, 102, 376, 36, 23, 700, uiText, 0)
+	u.label("导入旧版 AutoSwitch 的 .conf 配置文件，不修改原文件", 276, 144, 376, 24, 13, 500, uiMuted, 0)
 	if u.building && !u.busy {
 		u.hit("settings-import-lamzu", 276, 187, 376, 49, func() { u.importLegacy("lamzu") })
 		u.hit("settings-import-vaxee", 276, 250, 376, 49, func() { u.importLegacy("vaxee") })
 	}
-	u.button("settings-import-lamzu", "导入 LAMZU", "download", 276, 187, 376, 49, uiNormal, !u.busy)
-	u.button("settings-import-vaxee", "导入 VAXEE", "download", 276, 250, 376, 49, uiNormal, !u.busy)
+	u.button("settings-import-lamzu", "导入 LAMZU 配置", "download", 276, 187, 376, 49, uiNormal, !u.busy)
+	u.button("settings-import-vaxee", "导入 VAXEE 配置", "download", 276, 250, 376, 49, uiNormal, !u.busy)
 	u.icon("chevron-right", 620, 203, 17, uiMuted)
 	u.icon("chevron-right", 620, 266, 17, uiMuted)
 
-	u.card(256, 358, 416, 244, 16)
+	u.card(256, 358, 416, 254, 16)
 	u.label("关于应用", 276, 378, 376, 36, 23, 700, uiText, 0)
 	u.icon("mouse", 276, 429, 24, uiAccent)
-	u.label("Mouse Hub", 312, 420, 340, 38, 21, 650, uiText, 0)
+	u.label("Mouse Hub", 312, 420, 152, 38, 21, 650, uiText, 0)
+	u.chip(appVersion, 476, 427, 66, 24, uiAccentHover, uiSelectedBG)
 	for i, row := range [...]struct{ label, value string }{
-		{"渲染引擎", "原生 Win32 单画布"},
-		{"后台模式", "事件驱动 · 零空转轮询"},
+		{"支持品牌", "LAMZU · VAXEE · Endgame Gear"},
 		{"数据目录", u.data},
 	} {
 		y := 468 + i*34
@@ -313,6 +333,11 @@ func (u *nativeUI) viewSettings() {
 		u.label(row.label, 276, y+1, 76, 32, 12, 500, uiMuted, 0)
 		u.label(row.value, 352, y+1, 300, 32, 13, 500, uiText, 0)
 	}
+	const directoryID = "settings-open-data"
+	if u.building {
+		u.hit(directoryID, 276, 550, 152, 40, u.openDataDirectory)
+	}
+	u.button(directoryID, "打开数据目录", "arrow-up-right", 276, 550, 152, 40, uiNormal, true)
 
 	u.card(692, 82, 560, 694, 16)
 	u.label("活动记录", 712, 102, 520, 36, 23, 700, uiText, 0)
@@ -340,5 +365,18 @@ func (u *nativeUI) viewSettings() {
 		u.round(742, y+1, 78, 26, 7, uiSub, 0)
 		u.mono(event.Time, 747, y+1, 68, 26, 11, 500, uiMuted, dtCenter)
 		u.label(event.Message, 834, y, 398, 28, 14, 500, uiText, 0)
+	}
+}
+
+func (u *nativeUI) openDataDirectory() {
+	path, err := syscall.UTF16PtrFromString(u.data)
+	if err != nil {
+		u.fail(fmt.Errorf("无法打开数据目录：%w", err))
+		return
+	}
+	verb, _ := syscall.UTF16PtrFromString("open")
+	ret, _, _ := winOpenDataDirectory.Call(u.hwnd, uintptr(unsafe.Pointer(verb)), uintptr(unsafe.Pointer(path)), 0, 0, 1)
+	if ret <= 32 {
+		u.fail(fmt.Errorf("无法打开数据目录（Windows Shell 错误 %d）", ret))
 	}
 }

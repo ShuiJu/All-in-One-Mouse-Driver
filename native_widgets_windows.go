@@ -101,10 +101,10 @@ func messagePoint(lp uintptr) point { return point{int32(int16(lp)), int32(int16
 // Pixel bounds and actions are retained until the model/layout changes. Siblings
 // paint back-to-front, so the hit tree is walked in reverse paint order.
 type uiHit struct {
-	id, profile, process string
-	area                 rect
-	click                func()
-	row                  int // one-based absolute dropdown option, 0 for ordinary controls
+	id, profile, process, brand string
+	area                        rect
+	click                       func()
+	row                         int // one-based absolute dropdown option, 0 for ordinary controls
 }
 
 func hitAt(hits []uiHit, p point) *uiHit {
@@ -478,49 +478,50 @@ func (u *nativeUI) dragTo(p point) bool {
 		u.dragging = true
 		u.syncEdits()
 	}
-	u.dropProcess = u.dropAt(p)
+	u.dropProcess, u.dropBrand = u.dropAt(p)
 	return true
 }
 
-func (u *nativeUI) dropAt(p point) string {
+func (u *nativeUI) dropAt(p point) (process, brand string) {
 	for i := len(u.hits) - 1; i >= 0; i-- {
 		h := &u.hits[i]
 		if h.process != "" && contains(h.area, p) {
-			return h.process
+			return h.process, h.brand
 		}
 	}
-	return ""
+	return "", ""
 }
 
 // Snapshot the action before clearing capture: ReleaseCapture sends
 // WM_CAPTURECHANGED synchronously, and click callbacks can rebuild the tree.
-func (u *nativeUI) releaseAt(p point) (click func(), process, profile string) {
+func (u *nativeUI) releaseAt(p point) (click func(), process, brand, profile string) {
 	if u.pressID == "" {
-		return nil, "", ""
+		return nil, "", "", ""
 	}
 	u.moveHover(p)
 	if u.dragging {
-		return nil, u.dropAt(p), u.dragProfile
+		process, brand = u.dropAt(p)
+		return nil, process, brand, u.dragProfile
 	}
 	h := u.hitAt(p)
 	if h == nil || h.id != u.pressID {
-		return nil, "", ""
+		return nil, "", "", ""
 	}
 	if h.row > 0 {
 		d := u.activeDropdown()
 		if d == nil {
-			return nil, "", ""
+			return nil, "", "", ""
 		}
 		choose, row := d.choose, h.row-1
-		return func() { u.closeDropdown(); choose(row) }, "", ""
+		return func() { u.closeDropdown(); choose(row) }, "", "", ""
 	}
-	return h.click, "", ""
+	return h.click, "", "", ""
 }
 
 func (u *nativeUI) clearPress() bool {
 	changed, dragged := u.pressID != "" || u.dragging, u.dragging
 	u.setPress("")
-	u.dragProfile, u.dropProcess, u.dragging = "", "", false
+	u.dragProfile, u.dropProcess, u.dropBrand, u.dragging = "", "", "", false
 	if dragged {
 		u.syncEdits()
 	}
@@ -592,7 +593,7 @@ func (u *nativeUI) mouseDown(p point) {
 }
 
 func (u *nativeUI) mouseUp(p point) {
-	click, process, profile := u.releaseAt(p)
+	click, process, brand, profile := u.releaseAt(p)
 	if !u.clearPress() {
 		return
 	}
@@ -606,7 +607,7 @@ func (u *nativeUI) mouseUp(p point) {
 	}
 	switch {
 	case process != "":
-		u.bindProgram(process, profile)
+		u.bindProgram(process, brand, profile)
 	case click != nil:
 		click()
 	}
@@ -649,6 +650,11 @@ type uiEditSpec struct {
 }
 
 type uiEditContext struct{ device, profile string }
+
+type uiEditKey struct {
+	key string
+	uiEditContext
+}
 
 type uiEdit struct {
 	hwnd              uintptr
@@ -776,6 +782,11 @@ func (u *nativeUI) syncEdits() {
 			e.key, e.context, e.model = s.key, context, s.value
 			u.setEditText(e, s.value)
 		}
+		key := uiEditKey{s.key, context}
+		if raw, ok := u.parkedEdits[key]; ok {
+			u.setEditText(e, raw)
+			delete(u.parkedEdits, key)
+		}
 		if u.dragging || (popup != (rect{}) && intersects(popup, u.box(s.x, s.y, s.w, s.h))) {
 			u.showEdit(e, false)
 			continue
@@ -876,10 +887,15 @@ func (u *nativeUI) editCommand(hwnd, code uintptr) bool {
 			if !u.syncingEdits && !u.busy {
 				if v := textOf(hwnd); v != e.text {
 					e.text = v
-					u.dirty = true
 					u.note = ""
 					u.noteError = false
-					u.repaint()
+					wasDirty := u.dirty
+					u.syncDirty()
+					if wasDirty != u.dirty || e.key == "sleep" {
+						u.layout()
+					} else {
+						u.repaint()
+					}
 				}
 			}
 		}
@@ -929,7 +945,9 @@ func (u *nativeUI) change(fn func()) {
 		return
 	}
 	fn()
-	u.dirty = true
+	u.pruneRestoredOverride(&u.config)
+	// This mutation may supersede text collected from the active EDIT.
+	u.dirty = len(u.parkedEdits) != 0 || !equalDraft(u.config, u.state.Config)
 	u.note, u.noteError = "", false
 	u.layout()
 }

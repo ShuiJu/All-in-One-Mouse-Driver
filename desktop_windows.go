@@ -60,6 +60,9 @@ const (
 	ridiDeviceName = 0x20000007
 )
 
+// Raw Input APIs return (UINT)-1 on failure, not a pointer-width value.
+func rawInputUINTFailed(result uintptr) bool { return uint32(result) == ^uint32(0) }
+
 func rawInputDevicePath(raw uintptr) string {
 	if raw == 0 {
 		return ""
@@ -68,12 +71,12 @@ func rawInputDevicePath(raw uintptr) string {
 	headerSize := uint32(unsafe.Sizeof(rawInputHeader{}))
 	size := uint32(0)
 	r, _, _ := getData.Call(raw, ridInput, 0, uintptr(unsafe.Pointer(&size)), uintptr(headerSize))
-	if r == ^uintptr(0) || size < headerSize {
+	if rawInputUINTFailed(r) || size < headerSize {
 		return ""
 	}
 	data := make([]byte, size)
 	r, _, _ = getData.Call(raw, ridInput, uintptr(unsafe.Pointer(&data[0])), uintptr(unsafe.Pointer(&size)), uintptr(headerSize))
-	if r == ^uintptr(0) {
+	if rawInputUINTFailed(r) {
 		return ""
 	}
 	header := (*rawInputHeader)(unsafe.Pointer(&data[0]))
@@ -83,12 +86,12 @@ func rawInputDevicePath(raw uintptr) string {
 	getInfo := user32.NewProc("GetRawInputDeviceInfoW")
 	nameSize := uint32(0)
 	r, _, _ = getInfo.Call(header.Device, ridiDeviceName, 0, uintptr(unsafe.Pointer(&nameSize)))
-	if r == ^uintptr(0) || nameSize == 0 {
+	if rawInputUINTFailed(r) || nameSize == 0 {
 		return ""
 	}
 	name := make([]uint16, nameSize+1)
 	r, _, _ = getInfo.Call(header.Device, ridiDeviceName, uintptr(unsafe.Pointer(&name[0])), uintptr(unsafe.Pointer(&nameSize)))
-	if r == ^uintptr(0) {
+	if rawInputUINTFailed(r) {
 		return ""
 	}
 	return syscall.UTF16ToString(name)

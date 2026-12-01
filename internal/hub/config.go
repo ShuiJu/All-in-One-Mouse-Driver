@@ -130,7 +130,7 @@ func (c Config) Resolve(d Device, process string) (Parameters, string) {
 }
 
 // Bind replaces every association for the program. A blank profile means added,
-// but not bound yet. The same method is used by drag/drop and keyboard binding.
+// but not bound yet. Use BindScoped to preserve the other brand scopes.
 func (c *Config) Bind(process, id string) error {
 	process = NormalizeProcess(process)
 	if !validProcess(process) {
@@ -150,6 +150,37 @@ func (c *Config) Bind(process, id string) error {
 	c.Bindings = append(next, Binding{Process: process, ProfileID: id})
 	return nil
 }
+
+// BindScoped updates or adds only the given (process, brand) association.
+// A blank brand is global; a blank profile leaves that association unbound.
+func (c *Config) BindScoped(process, brand, id string) error {
+	process = NormalizeProcess(process)
+	if !validProcess(process) {
+		return fmt.Errorf("请选择 .exe 程序")
+	}
+	if !validBindingBrand(brand) {
+		return fmt.Errorf("关联设备无效")
+	}
+	if id != "" {
+		if _, ok := c.Find(id); !ok {
+			return fmt.Errorf("配置不存在")
+		}
+	}
+	for i := range c.Bindings {
+		b := &c.Bindings[i]
+		if b.Process == process && b.Brand == brand {
+			b.ProfileID = id
+			return nil
+		}
+	}
+	c.Bindings = append(c.Bindings, Binding{Process: process, Brand: brand, ProfileID: id})
+	return nil
+}
+
+func validBindingBrand(brand string) bool {
+	return brand == "" || brand == "lamzu" || brand == "vaxee" || brand == "endgame"
+}
+
 func (c *Config) RemoveProfile(id string) error {
 	if len(c.Profiles) == 1 {
 		return fmt.Errorf("至少保留一份配置")
@@ -229,14 +260,28 @@ func validateParams(brand string, p Parameters) error {
 }
 
 // sameParameters compares only settings the selected device family can apply.
-// Endgame firmware has no trajectory or combined sleep setting, and comparing
-// those legacy fields would cause a successful readback to look stale.
 func sameParameters(brand string, a, b Parameters) bool {
-	if brand == "endgame" {
-		return a.Mode == b.Mode && a.Poll == b.Poll && a.MotionSync == b.MotionSync &&
-			a.LOD == b.LOD && a.PowerSaving == b.PowerSaving && a.DeepSleep == b.DeepSleep
+	if a.Mode != b.Mode || a.Poll != b.Poll || a.MotionSync != b.MotionSync {
+		return false
 	}
-	return a == b
+	switch brand {
+	case "lamzu":
+		return a.Sleep == b.Sleep && a.Trajectory == b.Trajectory
+	case "vaxee":
+		return a.Trajectory == b.Trajectory
+	case "endgame":
+		return a.LOD == b.LOD && a.PowerSaving == b.PowerSaving && a.DeepSleep == b.DeepSleep
+	default:
+		return a == b
+	}
+}
+
+// An unspecified LAMZU trajectory leaves the firmware's current policy alone.
+func matchesParameters(brand string, actual, want Parameters) bool {
+	if brand == "lamzu" && want.Trajectory == "" {
+		actual.Trajectory = ""
+	}
+	return sameParameters(brand, actual, want)
 }
 
 func (c *Config) Validate() error {
@@ -289,7 +334,7 @@ func (c *Config) Validate() error {
 			return fmt.Errorf("关联程序无效或重复")
 		}
 		keys[key] = true
-		if b.Brand != "" && b.Brand != "lamzu" && b.Brand != "vaxee" && b.Brand != "endgame" {
+		if !validBindingBrand(b.Brand) {
 			return fmt.Errorf("关联设备无效")
 		}
 		if b.ProfileID != "" && !seen[b.ProfileID] {

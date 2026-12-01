@@ -109,6 +109,9 @@ func TestRunPublishesSnapshotsWithoutWaitingForHardware(t *testing.T) {
 	if first.Foreground != "notepad.exe" || len(first.Devices) != 3 || first.Devices[0].Applied == nil || first.Devices[0].Applied.Mode != "office" {
 		t.Fatalf("startup notification preceded publication: %+v", first)
 	}
+	if first.Devices[0].Status != "已应用" {
+		t.Fatalf("startup apply status = %q", first.Devices[0].Status)
+	}
 
 	*fg = "cs2.exe"
 	e.Wake()
@@ -122,6 +125,9 @@ func TestRunPublishesSnapshotsWithoutWaitingForHardware(t *testing.T) {
 	second := awaitEngineTestValue(t, notified, "foreground switch notification")
 	if second.Foreground != "cs2.exe" || len(second.Devices) != 3 || second.Devices[0].Applied == nil || second.Devices[0].Applied.Mode != "20000fps" {
 		t.Fatalf("foreground notification preceded publication: %+v", second)
+	}
+	if second.Devices[0].Status != "已应用" {
+		t.Fatalf("foreground switch apply status = %q", second.Devices[0].Status)
 	}
 }
 
@@ -443,6 +449,29 @@ func TestCaptureAndCancel(t *testing.T) {
 	e.Tick()
 	if len(e.Snapshot().Config.Bindings) != 2 {
 		t.Fatal("cancelled capture added process")
+	}
+}
+
+func TestCapturePreservesImportedBrandBinding(t *testing.T) {
+	e, _, fg, _ := setup(t)
+	c := e.Snapshot().Config
+	if err := c.BindScoped("cs2.exe", "vaxee", "daily"); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.Update(c); err != nil {
+		t.Fatal(err)
+	}
+	*fg = "cs2.exe"
+	if err := e.Capture("game"); err != nil {
+		t.Fatal(err)
+	}
+	e.state.CaptureUntil = time.Now().Add(-time.Second).UnixMilli()
+	e.Tick()
+	c = e.Snapshot().Config
+	_, vaxeeProfile := c.Resolve(Device{Brand: "vaxee"}, *fg)
+	_, lamzuProfile := c.Resolve(Device{Brand: "lamzu"}, *fg)
+	if vaxeeProfile != "daily" || lamzuProfile != "game" {
+		t.Fatalf("capture replaced a brand-specific association: %+v", c.Bindings)
 	}
 }
 func TestConfigValidationAndAtomicPreservation(t *testing.T) {

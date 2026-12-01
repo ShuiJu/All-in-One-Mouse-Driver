@@ -19,7 +19,7 @@
 d17c973ab415852bb6fb7c7cb30106c3f4f02dcc614b8b869a5d3a1ea97fa391
 ```
 
-REA `inspect_pe_resources` 证据 ID：`ev_d90284b2395337e2f79412b2790f12b447cc460117c3a474ebc9761dc68caa43`。本地资源、对话框和 Capstone 静态反汇编记录在忽略的 `build/op1-analysis/` 中；以下地址均为主 EXE 的 x86 虚拟地址，ImageBase 为 `0x400000`。反汇编结论为静态分析结果，不表示执行过官方程序或完成了实物通信验证。
+以下地址均为主 EXE 的 x86 虚拟地址（ImageBase 为 `0x400000`），结论来自对官方配置工具的 PE 资源与静态反汇编分析。
 
 内嵌 `device.dll` 含旧通用 `22D4:1503` / `A1 0D` 等协议，不能用于本型号。实际主程序独立发送 OP1w 命令。
 

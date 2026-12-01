@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"mousehub/internal/hub"
 	"os"
-	"strconv"
 	"strings"
 	"time"
 )
@@ -50,10 +49,7 @@ func devicePageBounds(count, page int) (start, end, maxPage int) {
 }
 
 func (u *nativeUI) parameters() *hub.Parameters {
-	if d := u.selectedDevice(); d != nil {
-		return u.profile().EditDevice(*d)
-	}
-	return u.profile().EditDevice(hub.Device{Brand: u.brand})
+	return u.profile().EditDevice(u.tuningDevice())
 }
 
 func applyEndgamePreset(p *hub.Parameters, mode string) {
@@ -103,8 +99,12 @@ func endgameSummary(p hub.Parameters) string {
 		}
 		return "关闭"
 	}
-	return fmt.Sprintf("LOD %s · %d Hz · 最高帧数%s · Motion Sync %s · 省电%s · 深度休眠%s",
-		endgameLODLabel(p.LOD), p.Poll, onOff(p.Mode == "competitive"), onOff(p.MotionSync), minutes(p.PowerSaving), minutes(p.DeepSleep))
+	sync := "关"
+	if p.MotionSync {
+		sync = "开"
+	}
+	return fmt.Sprintf("LOD %s · %d Hz · 最高帧数 %s · 移动同步 %s · 省电 %s · 深度休眠 %s",
+		endgameLODLabel(p.LOD), p.Poll, onOff(p.Mode == "competitive"), sync, minutes(p.PowerSaving), minutes(p.DeepSleep))
 }
 
 func brandDisplayName(brand string) string {
@@ -137,78 +137,31 @@ func (u *nativeUI) displayName(d hub.Device) string {
 	if name := u.config.DeviceNames[d.ID]; name != "" {
 		return name
 	}
+	name := baseDeviceName(d)
 	for _, other := range u.state.Devices {
-		if other.ID != d.ID && other.Name == d.Name {
-			return d.Name + " · " + strings.ToUpper(d.ID[max(0, len(d.ID)-4):])
+		if other.ID == d.ID {
+			continue
 		}
+		otherName := u.config.DeviceNames[other.ID]
+		if otherName == "" {
+			otherName = baseDeviceName(other)
+		}
+		if strings.EqualFold(name, otherName) {
+			return name + " · " + strings.ToUpper(d.ID[max(0, len(d.ID)-4):])
+		}
+	}
+	return name
+}
+
+func baseDeviceName(d hub.Device) string {
+	if deviceOnline(&d) && d.MouseModel != "" {
+		return d.MouseModel
 	}
 	return d.Name
 }
 
-// Validate every active input before writing any of them to the edit model.
-func (u *nativeUI) collect() error {
-	if len(u.editSpecs) == 0 {
-		return nil
-	}
-	var numbers [3]int
-	var numericChanged bool
-	p := u.tuningParameters()
-	for i, field := range [...]struct {
-		key           string
-		previous, max int
-		errorMessage  string
-	}{
-		{"sleep", p.Sleep, 65535, "休眠时间须为 0–65535 秒"},
-		{"powerSaving", p.PowerSaving, 120, "Power Saving 须为 0–120 分钟"},
-		{"deepSleep", p.DeepSleep, 120, "Deep Sleep 须为 0–120 分钟"},
-	} {
-		numbers[i] = field.previous
-		if raw, ok := u.editValue(field.key); ok {
-			n, err := strconv.Atoi(raw)
-			if err != nil || n < 0 || n > field.max {
-				return fmt.Errorf("%s", field.errorMessage)
-			}
-			numbers[i] = n
-			numericChanged = numericChanged || n != field.previous
-		}
-	}
-	name, hasName := u.editValue("name")
-	if hasName {
-		if err := validateEditText("配置名称", name, true); err != nil {
-			return err
-		}
-	}
-	deviceName, hasDeviceName := u.editValue("deviceName")
-	if hasDeviceName {
-		if err := validateEditText("设备名称", deviceName, false); err != nil {
-			return err
-		}
-	}
-	if numericChanged {
-		target := u.parameters()
-		target.Sleep, target.PowerSaving, target.DeepSleep = numbers[0], numbers[1], numbers[2]
-		u.dirty = true
-	}
-	if hasName && u.profile().Name != name {
-		u.profile().Name = name
-		u.dirty = true
-	}
-	if hasDeviceName && u.config.DeviceNames[u.selected] != deviceName {
-		if deviceName == "" {
-			delete(u.config.DeviceNames, u.selected)
-		} else {
-			if u.config.DeviceNames == nil {
-				u.config.DeviceNames = make(map[string]string)
-			}
-			u.config.DeviceNames[u.selected] = deviceName
-		}
-		u.dirty = true
-	}
-	return nil
-}
-
 func (u *nativeUI) newProfile(duplicate bool) {
-	if u.busy || len(u.config.Profiles) >= 100 || !u.validEdits() {
+	if len(u.config.Profiles) >= 100 || !u.readyToSave() {
 		return
 	}
 	var p hub.Profile
@@ -227,19 +180,8 @@ func (u *nativeUI) newProfile(duplicate bool) {
 	u.saveCollected()
 }
 
-func (u *nativeUI) bindProgram(process, id string) {
-	if u.busy || !u.validEdits() {
-		return
-	}
-	if err := u.config.Bind(process, id); err != nil {
-		u.fail(err)
-		return
-	}
-	u.saveCollected()
-}
-
 func (u *nativeUI) addProgram() {
-	if u.busy || !u.validEdits() {
+	if !u.readyToSave() {
 		return
 	}
 	c := hub.Clone(u.config)
@@ -250,11 +192,11 @@ func (u *nativeUI) addProgram() {
 		}
 		name := hub.NormalizeProcess(path)
 		for _, b := range c.Bindings {
-			if b.Process == name {
+			if b.Process == name && b.Brand == "" {
 				return fmt.Errorf("程序已添加")
 			}
 		}
-		if err := c.Bind(name, ""); err != nil {
+		if err := c.BindScoped(name, "", ""); err != nil {
 			return err
 		}
 		return u.engine.Update(c)
@@ -262,13 +204,13 @@ func (u *nativeUI) addProgram() {
 }
 
 func (u *nativeUI) save() {
-	if !u.busy && u.validEdits() {
+	if u.readyToSave() {
 		u.saveCollected()
 	}
 }
 
 func (u *nativeUI) saveCollected() {
-	u.dirty = true
+	u.dirty = len(u.parkedEdits) != 0 || !equalDraft(u.config, u.state.Config)
 	c := hub.Clone(u.config)
 	deviceID, profileID := u.selected, u.profile().ID
 	apply := !c.AutoEnabled && deviceID != "" && u.view != "overview"
@@ -293,8 +235,9 @@ func (u *nativeUI) requireClean() bool {
 	if u.busy {
 		return false
 	}
+	u.syncDirty()
 	if u.dirty {
-		u.fail(fmt.Errorf("请先保存更改"))
+		u.fail(fmt.Errorf("请先保存或重置更改"))
 		return false
 	}
 	return true
@@ -345,7 +288,7 @@ func (u *nativeUI) exportConfig() {
 	if !u.requireClean() {
 		return
 	}
-	c := hub.Clone(u.config)
+	c := hub.Clone(u.state.Config)
 	u.work(func() error {
 		path, err := u.pickFile(true, "导出配置", "配置文件\x00*.json\x00\x00", "json")
 		if err != nil {

@@ -8,6 +8,21 @@ const (
 	IdentityDisconnected = "disconnected"
 )
 
+func identityAsleep(d Device) bool {
+	return d.IdentityStatus == IdentityUnavailable || d.IdentityStatus == IdentityCached
+}
+
+func confirmOnline(d *Device, canRefreshIdentity bool) {
+	if !identityAsleep(*d) {
+		return
+	}
+	if d.MouseModel != "" || (!canRefreshIdentity && d.MousePID == 0 && d.IdentityCode == "") {
+		d.IdentityStatus = IdentityCurrent
+	} else {
+		d.IdentityStatus = IdentityUnknown
+	}
+}
+
 // A failed read can retain a prior response only within this receiver's session.
 // The state must remain visibly cached; a valid unknown code replaces old data.
 func mergeMouseIdentity(current *Device, previous Device) bool {

@@ -4,6 +4,7 @@ package vaxee
 
 import (
 	"fmt"
+	"mousehub/internal/platform"
 	"regexp"
 	"strings"
 	"syscall"
@@ -30,18 +31,6 @@ type SP_DEVICE_INTERFACE_DATA struct {
 	InterfaceClassGuid GUID
 	Flags              uint32
 	Reserved           uintptr
-}
-
-type SP_DEVINFO_DATA struct {
-	CbSize    uint32
-	ClassGuid GUID
-	DevInst   uint32
-	Reserved  uintptr
-}
-
-type DEVPROPKEY struct {
-	Fmtid GUID
-	Pid   uint32
 }
 
 // HIDP_CAPS 结构：包含 FeatureReportByteLength（包含 ReportID 字节）[2](https://learn.microsoft.com/zh-tw/windows-hardware/drivers/ddi/hidpi/ns-hidpi-_hidp_caps)
@@ -82,7 +71,6 @@ var (
 	procSetupDiEnumDeviceInterfaces_HID      = setupapiHID.NewProc("SetupDiEnumDeviceInterfaces")
 	procSetupDiGetDeviceInterfaceDetailW_HID = setupapiHID.NewProc("SetupDiGetDeviceInterfaceDetailW")
 	procSetupDiDestroyDeviceInfoList_HID     = setupapiHID.NewProc("SetupDiDestroyDeviceInfoList")
-	procSetupDiGetDevicePropertyW_HID        = setupapiHID.NewProc("SetupDiGetDevicePropertyW")
 
 	procHidDGetHidGuid_HID            = hidDLLHID.NewProc("HidD_GetHidGuid")
 	procHidDGetAttributes_HID         = hidDLLHID.NewProc("HidD_GetAttributes")
@@ -95,20 +83,9 @@ var (
 	procHidDFreePreparsedData_HID = hidDLLHID.NewProc("HidD_FreePreparsedData")
 	procHidPGetCaps_HID           = hidDLLHID.NewProc("HidP_GetCaps") // [4](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/hidpi/nf-hidpi-hidp_getcaps)
 
-	procCreateFileW_HID  = k32HID.NewProc("CreateFileW")
-	procCloseHandle_HID  = k32HID.NewProc("CloseHandle")
-	procGetLastError_HID = k32HID.NewProc("GetLastError")
+	procCreateFileW_HID = k32HID.NewProc("CreateFileW")
+	procCloseHandle_HID = k32HID.NewProc("CloseHandle")
 )
-
-var devPropKeyDeviceContainerID = DEVPROPKEY{
-	Fmtid: GUID{
-		Data1: 0x8c7ed206,
-		Data2: 0x3f8a,
-		Data3: 0x4827,
-		Data4: [8]byte{0xb3, 0xab, 0xae, 0x9e, 0x1f, 0xae, 0xfc, 0x6c},
-	},
-	Pid: 2,
-}
 
 const (
 	DIGCF_PRESENT         = 0x00000002
@@ -162,11 +139,6 @@ func buildReportSized(total int, cmd byte, val byte) []byte {
 	return buf
 }
 
-func lastErrno() syscall.Errno {
-	r1, _, _ := procGetLastError_HID.Call()
-	return syscall.Errno(r1)
-}
-
 func sendFeatureReport(path string, report []byte) error {
 	if len(report) == 0 {
 		return fmt.Errorf("empty report")
@@ -177,13 +149,13 @@ func sendFeatureReport(path string, report []byte) error {
 	}
 	defer closeHandle(h)
 
-	r1, _, _ := procHidDSetFeature_HID.Call(
+	r1, _, err := procHidDSetFeature_HID.Call(
 		uintptr(h),
 		uintptr(unsafe.Pointer(&report[0])),
 		uintptr(len(report)),
 	)
 	if r1 == 0 {
-		return fmt.Errorf("HidD_SetFeature failed: %v", lastErrno()) // e.g. ERROR_INVALID_FUNCTION => "Incorrect function."
+		return fmt.Errorf("HidD_SetFeature failed: %w", err)
 	}
 	return nil
 }
@@ -200,13 +172,13 @@ func getFeature(path string, reportID byte, length int) ([]byte, error) {
 
 	buf := make([]byte, length)
 	buf[0] = reportID // HidD_GetFeature 需要第一个字节写 report ID [3](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/hidsdi/nf-hidsdi-hidd_getfeature)
-	r1, _, _ := procHidDGetFeature_HID.Call(
+	r1, _, err := procHidDGetFeature_HID.Call(
 		uintptr(h),
 		uintptr(unsafe.Pointer(&buf[0])),
 		uintptr(len(buf)),
 	)
 	if r1 == 0 {
-		return nil, fmt.Errorf("HidD_GetFeature failed: %v", lastErrno())
+		return nil, fmt.Errorf("HidD_GetFeature failed: %w", err)
 	}
 	return buf, nil
 }
@@ -232,7 +204,7 @@ func openHIDPath(path string) (syscall.Handle, error) {
 	}
 
 	// Write only（有些设备只允许写）
-	h2, _, _ := procCreateFileW_HID.Call(
+	h2, _, err := procCreateFileW_HID.Call(
 		uintptr(unsafe.Pointer(p16)),
 		uintptr(GENERIC_WRITE),
 		uintptr(FILE_SHARE_READ|FILE_SHARE_WRITE),
@@ -245,7 +217,7 @@ func openHIDPath(path string) (syscall.Handle, error) {
 		return syscall.Handle(h2), nil
 	}
 
-	return 0, fmt.Errorf("CreateFileW failed: %s (%v)", path, lastErrno())
+	return 0, fmt.Errorf("CreateFileW failed: %s: %w", path, err)
 }
 
 func openHIDPathForQuery(path string) (syscall.Handle, error) {
@@ -253,7 +225,7 @@ func openHIDPathForQuery(path string) (syscall.Handle, error) {
 	if err != nil {
 		return 0, err
 	}
-	h, _, _ := procCreateFileW_HID.Call(
+	h, _, err := procCreateFileW_HID.Call(
 		uintptr(unsafe.Pointer(p16)),
 		0,
 		uintptr(FILE_SHARE_READ|FILE_SHARE_WRITE),
@@ -265,7 +237,7 @@ func openHIDPathForQuery(path string) (syscall.Handle, error) {
 	if h != 0 && h != uintptr(syscall.InvalidHandle) {
 		return syscall.Handle(h), nil
 	}
-	return 0, fmt.Errorf("CreateFileW(query) failed: %s (%v)", path, lastErrno())
+	return 0, fmt.Errorf("CreateFileW(query) failed: %s: %w", path, err)
 }
 
 func closeHandle(h syscall.Handle) {
@@ -278,19 +250,12 @@ func hidGuid() GUID {
 	return g
 }
 
-func utf16FromPtr(p *uint16) string {
-	if p == nil {
+func devicePathFromDetail(buf []byte, required uint32) string {
+	if required < detailDevicePathOffset+2 || uint(required) > uint(len(buf)) {
 		return ""
 	}
-	var arr []uint16
-	for i := 0; ; i++ {
-		u := *(*uint16)(unsafe.Pointer(uintptr(unsafe.Pointer(p)) + uintptr(i*2)))
-		if u == 0 {
-			break
-		}
-		arr = append(arr, u)
-	}
-	return syscall.UTF16ToString(arr)
+	path := unsafe.Slice((*uint16)(unsafe.Pointer(&buf[detailDevicePathOffset])), (int(required)-detailDevicePathOffset)/2)
+	return syscall.UTF16ToString(path)
 }
 
 func hidGetString(h syscall.Handle, proc *syscall.LazyProc) string {
@@ -305,9 +270,12 @@ func hidGetString(h syscall.Handle, proc *syscall.LazyProc) string {
 // 读取 HIDP_CAPS（拿 FeatureReportByteLength / UsagePage / Usage）[4](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/hidpi/nf-hidpi-hidp_getcaps)[2](https://learn.microsoft.com/zh-tw/windows-hardware/drivers/ddi/hidpi/ns-hidpi-_hidp_caps)
 func queryCaps(h syscall.Handle) (HIDP_CAPS, error) {
 	var pp uintptr
-	r1, _, _ := procHidDGetPreparsedData_HID.Call(uintptr(h), uintptr(unsafe.Pointer(&pp)))
-	if r1 == 0 || pp == 0 {
-		return HIDP_CAPS{}, fmt.Errorf("HidD_GetPreparsedData failed: %v", lastErrno())
+	r1, _, err := procHidDGetPreparsedData_HID.Call(uintptr(h), uintptr(unsafe.Pointer(&pp)))
+	if r1 == 0 {
+		return HIDP_CAPS{}, fmt.Errorf("HidD_GetPreparsedData failed: %w", err)
+	}
+	if pp == 0 {
+		return HIDP_CAPS{}, fmt.Errorf("HidD_GetPreparsedData returned no data")
 	}
 	defer procHidDFreePreparsedData_HID.Call(pp)
 
@@ -319,38 +287,7 @@ func queryCaps(h syscall.Handle) (HIDP_CAPS, error) {
 	return caps, nil
 }
 
-func guidToString(g GUID) string {
-	return fmt.Sprintf("%08x-%04x-%04x-%02x%02x-%02x%02x%02x%02x%02x%02x",
-		g.Data1, g.Data2, g.Data3,
-		g.Data4[0], g.Data4[1],
-		g.Data4[2], g.Data4[3], g.Data4[4], g.Data4[5], g.Data4[6], g.Data4[7],
-	)
-}
-
-func queryContainerID(hDevInfo uintptr, devInfoData *SP_DEVINFO_DATA) string {
-	if hDevInfo == 0 || devInfoData == nil {
-		return ""
-	}
-	var propType uint32
-	var required uint32
-	var containerGUID GUID
-	r1, _, _ := procSetupDiGetDevicePropertyW_HID.Call(
-		hDevInfo,
-		uintptr(unsafe.Pointer(devInfoData)),
-		uintptr(unsafe.Pointer(&devPropKeyDeviceContainerID)),
-		uintptr(unsafe.Pointer(&propType)),
-		uintptr(unsafe.Pointer(&containerGUID)),
-		unsafe.Sizeof(containerGUID),
-		uintptr(unsafe.Pointer(&required)),
-		0,
-	)
-	if r1 == 0 {
-		return ""
-	}
-	return guidToString(containerGUID)
-}
-
-func queryDeviceInfo(hDevInfo uintptr, devInfoData *SP_DEVINFO_DATA, path string) (VaxeeDeviceInfo, bool) {
+func queryDeviceInfo(hDevInfo uintptr, devInfoData *platform.SetupDeviceInfo, path string) (VaxeeDeviceInfo, bool) {
 	h, err := openHIDPathForQuery(path)
 	if err != nil {
 		return VaxeeDeviceInfo{}, false
@@ -372,13 +309,13 @@ func queryDeviceInfo(hDevInfo uintptr, devInfoData *SP_DEVINFO_DATA, path string
 	if capErr != nil {
 		return VaxeeDeviceInfo{
 			Path: path, VID: attr.VendorID, PID: attr.ProductID,
-			Manufacturer: manu, Product: prod, ContainerID: queryContainerID(hDevInfo, devInfoData),
+			Manufacturer: manu, Product: prod, ContainerID: platform.DeviceContainerID(hDevInfo, devInfoData),
 		}, true
 	}
 
 	return VaxeeDeviceInfo{
 		Path: path, VID: attr.VendorID, PID: attr.ProductID,
-		Manufacturer: manu, Product: prod, ContainerID: queryContainerID(hDevInfo, devInfoData),
+		Manufacturer: manu, Product: prod, ContainerID: platform.DeviceContainerID(hDevInfo, devInfoData),
 		UsagePage: caps.UsagePage, Usage: caps.Usage,
 		FeatureLen: caps.FeatureReportByteLength,
 	}, true
@@ -422,121 +359,6 @@ func orderedVaxeeInterfaces(devs []VaxeeDeviceInfo) []VaxeeDeviceInfo {
 	return order
 }
 
-func EnumerateVaxeeDevices() ([]VaxeeDeviceInfo, error) {
-	g := hidGuid()
-
-	hDevInfo, _, _ := procSetupDiGetClassDevsW_HID.Call(
-		uintptr(unsafe.Pointer(&g)), 0, 0,
-		uintptr(DIGCF_PRESENT|DIGCF_DEVICEINTERFACE),
-	)
-	if hDevInfo == 0 || hDevInfo == uintptr(syscall.InvalidHandle) {
-		return nil, fmt.Errorf("SetupDiGetClassDevsW failed: %v", lastErrno())
-	}
-	defer procSetupDiDestroyDeviceInfoList_HID.Call(hDevInfo)
-
-	var out []VaxeeDeviceInfo
-	for idx := 0; ; idx++ {
-		var ifData SP_DEVICE_INTERFACE_DATA
-		ifData.CbSize = uint32(unsafe.Sizeof(ifData))
-		var devInfoData SP_DEVINFO_DATA
-		devInfoData.CbSize = uint32(unsafe.Sizeof(devInfoData))
-
-		r1, _, eEnum := procSetupDiEnumDeviceInterfaces_HID.Call(
-			hDevInfo, 0,
-			uintptr(unsafe.Pointer(&g)),
-			uintptr(idx),
-			uintptr(unsafe.Pointer(&ifData)),
-		)
-		if r1 == 0 {
-			if errno, ok := eEnum.(syscall.Errno); ok && errno == ERROR_NO_MORE_ITEMS {
-				break
-			}
-			break
-		}
-
-		var required uint32
-		procSetupDiGetDeviceInterfaceDetailW_HID.Call(
-			hDevInfo,
-			uintptr(unsafe.Pointer(&ifData)),
-			0, 0,
-			uintptr(unsafe.Pointer(&required)),
-			0,
-		)
-		if required == 0 {
-			continue
-		}
-
-		buf := make([]byte, required)
-		*(*uint32)(unsafe.Pointer(&buf[0])) = detailCbSizeW()
-
-		r2, _, _ := procSetupDiGetDeviceInterfaceDetailW_HID.Call(
-			hDevInfo,
-			uintptr(unsafe.Pointer(&ifData)),
-			uintptr(unsafe.Pointer(&buf[0])),
-			uintptr(required),
-			uintptr(unsafe.Pointer(&required)),
-			uintptr(unsafe.Pointer(&devInfoData)),
-		)
-		if r2 == 0 {
-			continue
-		}
-
-		pathPtr := (*uint16)(unsafe.Pointer(uintptr(unsafe.Pointer(&buf[0])) + detailDevicePathOffset))
-		path := utf16FromPtr(pathPtr)
-		if path == "" {
-			continue
-		}
-
-		info, ok := queryDeviceInfo(hDevInfo, &devInfoData, path)
-		if !ok {
-			continue
-		}
-		m := strings.ToLower(info.Manufacturer)
-		p := strings.ToLower(info.Product)
-		if strings.Contains(m, "vaxee") || strings.Contains(p, "vaxee") {
-			out = append(out, info)
-		}
-	}
-	return out, nil
-}
-
-// 选择“真正能收发 ReportID=0x0e Feature Report”的顶级集合
-// 用 HidD_GetFeature 探测最安全：失败就换下一个。[3](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/hidsdi/nf-hidsdi-hidd_getfeature)[2](https://learn.microsoft.com/zh-tw/windows-hardware/drivers/ddi/hidpi/ns-hidpi-_hidp_caps)
-func SelectVaxeeControlPath() (VaxeeDeviceInfo, error) {
-	ds, err := EnumerateVaxeeDevices()
-	if err != nil {
-		return VaxeeDeviceInfo{}, err
-	}
-	if len(ds) == 0 {
-		return VaxeeDeviceInfo{}, fmt.Errorf("no VAXEE HID device found")
-	}
-
-	// 逐个探测
-	for _, d := range orderedVaxeeInterfaces(ds) {
-		flen := int(d.FeatureLen)
-		// 如果 caps 取不到，就先用 64 试探（你的抓包 wLength=64）[9](https://blog.csdn.net/frederick_master/article/details/78845161)
-		if flen <= 0 {
-			flen = 64
-		}
-
-		_, e := getFeature(d.Path, 0x0e, flen)
-		if e == nil {
-			// 找到了可用控制通道
-			return d, nil
-		}
-	}
-
-	return VaxeeDeviceInfo{}, fmt.Errorf("no VAXEE top-level collection accepts Feature ReportID=0x0e")
-}
-
-func SelectAllVaxeeControlPaths() ([]VaxeeDeviceInfo, error) {
-	ds, err := EnumerateVaxeeDevices()
-	if err != nil {
-		return nil, err
-	}
-	return SelectAllVaxeeControlPathsFrom(ds)
-}
-
 func SelectAllVaxeeControlPathsFrom(ds []VaxeeDeviceInfo) ([]VaxeeDeviceInfo, error) {
 	if len(ds) == 0 {
 		return nil, fmt.Errorf("no VAXEE HID device found")
@@ -559,8 +381,12 @@ func SelectAllVaxeeControlPathsFrom(ds []VaxeeDeviceInfo) ([]VaxeeDeviceInfo, er
 		if flen <= 0 {
 			flen = 64
 		}
-		if _, err := getFeature(d.Path, 0x0e, flen); err != nil {
-			continue
+		// The official collection is identifiable without a live feature
+		// response, so retain receivers whose mouse is asleep or not ready.
+		if d.UsagePage != 0xff05 || d.Usage != 1 {
+			if _, err := getFeature(d.Path, 0x0e, flen); err != nil {
+				continue
+			}
 		}
 
 		seen[key] = struct{}{}
@@ -574,18 +400,6 @@ func SelectAllVaxeeControlPathsFrom(ds []VaxeeDeviceInfo) ([]VaxeeDeviceInfo, er
 		return out, fmt.Errorf("found %d VAXEE device(s), but only %d expose the control report", physicalCount, len(out))
 	}
 	return out, nil
-}
-
-func FindOneVaxeeDevice() (VaxeeDeviceInfo, error) {
-	return SelectVaxeeControlPath()
-}
-
-func FindAllVaxeeDevices() []VaxeeDeviceInfo {
-	devs, err := EnumerateVaxeeDevices()
-	if err != nil {
-		return nil
-	}
-	return devs
 }
 
 func vaxeePhysicalKey(path string) string {
@@ -605,126 +419,6 @@ func CountUniqueVaxeeDevices(devs []VaxeeDeviceInfo) int {
 		seen[vaxeeDeviceKey(dev)] = struct{}{}
 	}
 	return len(seen)
-}
-
-func VaxeeDeviceSetSignature(devs []VaxeeDeviceInfo) string {
-	if len(devs) == 0 {
-		return ""
-	}
-	seen := make(map[string]struct{}, len(devs))
-	keys := make([]string, 0, len(devs))
-	for _, dev := range devs {
-		key := vaxeeDeviceKey(dev)
-		if _, ok := seen[key]; ok {
-			continue
-		}
-		seen[key] = struct{}{}
-		keys = append(keys, key)
-	}
-	return strings.Join(keys, "|")
-}
-
-func VaxeePhysicalDeviceNames(devs []VaxeeDeviceInfo, aliases map[string]string) []string {
-	if len(devs) == 0 {
-		return nil
-	}
-
-	seen := make(map[string]struct{}, len(devs))
-	firstByKey := make(map[string]VaxeeDeviceInfo, len(devs))
-	keys := make([]string, 0, len(devs))
-
-	for _, dev := range devs {
-		key := vaxeeDeviceKey(dev)
-		if _, ok := seen[key]; ok {
-			continue
-		}
-		seen[key] = struct{}{}
-		firstByKey[key] = dev
-		keys = append(keys, key)
-	}
-
-	names := make([]string, 0, len(keys))
-	for _, key := range keys {
-		dev := firstByKey[key]
-		if alias := vaxeeDeviceAlias(dev, key, aliases); alias != "" {
-			names = append(names, alias)
-			continue
-		}
-
-		// 回退：从 HID Product / Manufacturer 字符串解析出真实设备名
-		// （例如 "VAXEE E1" -> "E1"，"VAXEE NP-01S V2" -> "NP01S V2"）
-		// vaxeeBatteryDeviceName 在拿不到有效字符串时会返回 "D{n}" 占位，
-		// 此处仍把占位当作未知设备处理。
-		if name := vaxeeBatteryDeviceName(dev, 0); !strings.HasPrefix(name, "D") {
-			names = append(names, name)
-			continue
-		}
-
-		names = append(names, fmt.Sprintf("未知设备[%s]", shortVaxeeKey(key)))
-	}
-	return names
-}
-
-func vaxeeDeviceAlias(dev VaxeeDeviceInfo, key string, aliases map[string]string) string {
-	candidates := []string{
-		key,
-		strings.ToLower(strings.TrimSpace(dev.ContainerID)),
-		vaxeePhysicalKey(dev.Path),
-		shortVaxeeKey(key),
-	}
-	for _, candidate := range candidates {
-		if candidate == "" {
-			continue
-		}
-		candidate = strings.ToLower(candidate)
-		if alias := strings.TrimSpace(aliases[candidate]); alias != "" {
-			return alias
-		}
-		if alias := strings.TrimSpace(builtinVaxeeDeviceAliases[candidate]); alias != "" {
-			return alias
-		}
-	}
-	return ""
-}
-
-var builtinVaxeeDeviceAliases = map[string]string{}
-
-func shortVaxeeKey(key string) string {
-	key = strings.TrimSpace(key)
-	if key == "" {
-		return "unknown"
-	}
-	if len(key) > 8 {
-		return key[:8]
-	}
-	return key
-}
-
-func resolveVaxeeControlDevice(path string) (VaxeeDeviceInfo, error) {
-	path = strings.TrimSpace(path)
-	if path == "" {
-		return FindOneVaxeeDevice()
-	}
-
-	dev := VaxeeDeviceInfo{Path: path, FeatureLen: 64}
-	if devs, err := EnumerateVaxeeDevices(); err == nil {
-		for _, d := range devs {
-			if strings.EqualFold(d.Path, path) {
-				dev = d
-				break
-			}
-		}
-	}
-	return dev, nil
-}
-
-// 应用设置：按 caps.FeatureLen 发送，避免长度不匹配[1](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/hidsdi/nf-hidsdi-hidd_setfeature)[2](https://learn.microsoft.com/zh-tw/windows-hardware/drivers/ddi/hidpi/ns-hidpi-_hidp_caps)
-func ApplyVaxeeSetting(path string, perf PerfMode, poll PollingRate) error {
-	dev, err := resolveVaxeeControlDevice(path)
-	if err != nil {
-		return err
-	}
-	return applyVaxeeSettingToDevice(dev, perf, poll)
 }
 
 func applyVaxeeSettingToDevice(dev VaxeeDeviceInfo, perf PerfMode, poll PollingRate) error {
@@ -794,17 +488,15 @@ func ApplyVaxeeProfileToAll(devs []VaxeeDeviceInfo, perf PerfMode, poll PollingR
 	return controls, nil
 }
 
-// EnumerateAllHidDevices 枚举所有 HID 顶级集合（能读到 attributes/字符串的接口）
-// 用于：启动时找不到 VAXEE 时打印一次全量设备信息（便于定位识别规则）。
-func EnumerateAllHidDevices() ([]VaxeeDeviceInfo, error) {
+func EnumerateVaxeeDevices() ([]VaxeeDeviceInfo, error) {
 	g := hidGuid()
 
-	hDevInfo, _, _ := procSetupDiGetClassDevsW_HID.Call(
+	hDevInfo, _, err := procSetupDiGetClassDevsW_HID.Call(
 		uintptr(unsafe.Pointer(&g)), 0, 0,
 		uintptr(DIGCF_PRESENT|DIGCF_DEVICEINTERFACE),
 	)
 	if hDevInfo == 0 || hDevInfo == uintptr(syscall.InvalidHandle) {
-		return nil, fmt.Errorf("SetupDiGetClassDevsW failed: %v", lastErrno())
+		return nil, fmt.Errorf("SetupDiGetClassDevsW failed: %w", err)
 	}
 	defer procSetupDiDestroyDeviceInfoList_HID.Call(hDevInfo)
 
@@ -812,8 +504,8 @@ func EnumerateAllHidDevices() ([]VaxeeDeviceInfo, error) {
 	for idx := 0; ; idx++ {
 		var ifData SP_DEVICE_INTERFACE_DATA
 		ifData.CbSize = uint32(unsafe.Sizeof(ifData))
-		var devInfoData SP_DEVINFO_DATA
-		devInfoData.CbSize = uint32(unsafe.Sizeof(devInfoData))
+		var devInfoData platform.SetupDeviceInfo
+		devInfoData.Size = uint32(unsafe.Sizeof(devInfoData))
 
 		r1, _, eEnum := procSetupDiEnumDeviceInterfaces_HID.Call(
 			hDevInfo, 0,
@@ -822,10 +514,10 @@ func EnumerateAllHidDevices() ([]VaxeeDeviceInfo, error) {
 			uintptr(unsafe.Pointer(&ifData)),
 		)
 		if r1 == 0 {
-			if errno, ok := eEnum.(syscall.Errno); ok && errno == ERROR_NO_MORE_ITEMS {
+			if eEnum == ERROR_NO_MORE_ITEMS {
 				break
 			}
-			break
+			return nil, fmt.Errorf("SetupDiEnumDeviceInterfaces failed at index %d: %w", idx, eEnum)
 		}
 
 		// query required size
@@ -837,7 +529,7 @@ func EnumerateAllHidDevices() ([]VaxeeDeviceInfo, error) {
 			uintptr(unsafe.Pointer(&required)),
 			0,
 		)
-		if required == 0 {
+		if required < detailDevicePathOffset+2 {
 			continue
 		}
 
@@ -856,14 +548,16 @@ func EnumerateAllHidDevices() ([]VaxeeDeviceInfo, error) {
 			continue
 		}
 
-		pathPtr := (*uint16)(unsafe.Pointer(uintptr(unsafe.Pointer(&buf[0])) + detailDevicePathOffset))
-		path := utf16FromPtr(pathPtr)
+		path := devicePathFromDetail(buf, required)
 		if path == "" {
 			continue
 		}
 
 		info, ok := queryDeviceInfo(hDevInfo, &devInfoData, path)
 		if !ok {
+			continue
+		}
+		if !strings.Contains(strings.ToLower(info.Manufacturer), "vaxee") && !strings.Contains(strings.ToLower(info.Product), "vaxee") {
 			continue
 		}
 		out = append(out, info)
@@ -889,14 +583,6 @@ func buildTrajectoryReportSized(total int, mode TrajectoryMode) []byte {
 		buf[5] = 0x01
 	}
 	return buf
-}
-
-func ApplyVaxeeTrajectory(path string, mode TrajectoryMode) error {
-	dev, err := resolveVaxeeControlDevice(path)
-	if err != nil {
-		return err
-	}
-	return applyVaxeeTrajectoryToDevice(dev, mode)
 }
 
 func applyVaxeeTrajectoryToDevice(dev VaxeeDeviceInfo, mode TrajectoryMode) error {

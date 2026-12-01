@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"slices"
 	"strconv"
 	"strings"
@@ -17,7 +18,7 @@ func (u *nativeUI) tuningParameters() hub.Parameters {
 
 func (u *nativeUI) tuningCard(title, description string, x, y, w, h int) {
 	u.card(x, y, w, h, 16)
-	u.label(title, x+24, y+18, w-48, 32, 21, 600, uiText, 0)
+	u.label(title, x+24, y+18, w-48, 32, 21, uiBold, uiText, 0)
 	u.label(description, x+24, y+55, w-48, 24, 13, 400, uiMuted, 0)
 }
 
@@ -28,18 +29,48 @@ func tuningStyle(selected bool) uiStyle {
 	return uiNormal
 }
 
-type pollOption struct {
-	rate            int
-	id, hz, latency string
-}
+type tuningMode struct{ id, hitID, title, focus, description string }
 
 var (
-	poll125  = pollOption{125, "poll:125", "125 Hz", "8.0 ms"}
-	poll1000 = pollOption{1000, "poll:1000", "1000 Hz", "1.0 ms"}
-	poll2000 = pollOption{2000, "poll:2000", "2000 Hz", "0.5 ms"}
-	poll4000 = pollOption{4000, "poll:4000", "4000 Hz", "0.25 ms"}
-	poll8000 = pollOption{8000, "poll:8000", "8000 Hz", "0.125 ms"}
+	endgameModes = [...]tuningMode{
+		{"standard", "mode:standard", "日常模式", "动态传感器帧率", "按需调节扫描功耗，兼顾日常办公与无线续航"},
+		{"competitive", "mode:competitive", "竞技模式", "强制最高传感器帧数", "锁定满帧追踪，降低运动延迟并稳定跟枪手感"},
+	}
+	lamzuModes = [...]tuningMode{
+		{"office", "mode:office", "办公模式", "节能扫描策略", "轻度日常使用，显著延长无线续航"},
+		{"speed", "mode:speed", "高速模式", "高频响应策略", "提升唤醒与追踪响应，平衡竞技与功耗"},
+		{"20000fps", "mode:20000fps", "20,000 FPS", "满帧传感器扫描", "持续峰值帧率采样，释放极限竞技性能"},
+	}
+	vaxeeModes = [...]tuningMode{
+		{"standard", "mode:standard", "标准模式", "均衡追踪 · 最高 1000 Hz", "稳定控枪反馈，适合日常与常规对局"},
+		{"competitive", "mode:competitive", "竞技模式", "疾速扫描 · 支持 2K / 4K Hz", "提高传感器响应优先级，降低无线链路延迟"},
+	}
+	vaxeeTrajectories = [...]tuningMode{
+		{"smooth", "trajectory:smooth", "顺滑灵敏", "低滤波 · 微动优先", "减少滤波介入，让急停与跟枪时的微调更直接"},
+		{"stable", "trajectory:stable", "稳定易控", "强滤波 · 稳定优先", "抑制细微手抖，让压枪与定位时的轨迹更平稳"},
+	}
+	pollOptions = [...]struct {
+		rate   int
+		id, hz string
+	}{
+		{125, "poll:125", "125 Hz"},
+		{1000, "poll:1000", "1000 Hz"},
+		{2000, "poll:2000", "2000 Hz"},
+		{4000, "poll:4000", "4000 Hz"},
+		{8000, "poll:8000", "8000 Hz"},
+	}
 )
+
+func tuningModes(brand string) []tuningMode {
+	switch brand {
+	case "endgame":
+		return endgameModes[:]
+	case "vaxee":
+		return vaxeeModes[:]
+	default:
+		return lamzuModes[:]
+	}
+}
 
 type lodText struct{ id, tick, label string }
 
@@ -48,7 +79,7 @@ var endgameLODText = func() [21]lodText {
 	for _, values := range [][]int{endgameStandardLODOptions, endgameGlassLODOptions} {
 		for _, n := range values {
 			tick := strconv.FormatFloat(float64(n)/10, 'f', 1, 64)
-			text[n] = lodText{"lod:tick:" + strconv.Itoa(n), tick, tick + " mm"}
+			text[n] = lodText{fmt.Sprintf("lod:tick:%d", n), tick, fmt.Sprintf("%s mm", tick)}
 		}
 	}
 	return text
@@ -56,45 +87,26 @@ var endgameLODText = func() [21]lodText {
 
 func (u *nativeUI) viewPerformance() {
 	p := u.tuningParameters()
-	type modeOption struct{ id, hitID, title, description string }
-	modes := []modeOption{
-		{"office", "mode:office", "办公模式", "适合日常使用"},
-		{"speed", "mode:speed", "高速模式", "优先响应速度"},
-		{"20000fps", "mode:20000fps", "20,000 FPS", "高帧率追踪"},
-	}
-	rates := []pollOption{poll1000, poll2000, poll4000, poll8000}
+	modes := tuningModes(u.brand)
+	rates := pollOptions[1:]
 	switch u.brand {
 	case "endgame":
-		modes = []modeOption{
-			{"standard", "mode:standard", "日常模式", "1000 Hz · 省电 1 分钟 · 深度休眠 2 分钟"},
-			{"competitive", "mode:competitive", "竞技模式", "4000 Hz · 强制传感器最高帧数 · 深度休眠 3 分钟"},
-		}
-		rates = []pollOption{poll125, poll1000, poll2000, poll4000}
+		rates = pollOptions[:4]
 	case "vaxee":
-		modes = []modeOption{
-			{"standard", "mode:standard", "标准模式", "最高 1000 Hz"},
-			{"competitive", "mode:competitive", "竞技模式", "支持最高 4000 Hz"},
-		}
-		rates = []pollOption{poll1000, poll2000, poll4000}
+		rates = pollOptions[1:4]
 	}
 
-	const modeY, modeOptionY, modeOptionH = 88, 164, 156
-	u.card(256, modeY, 996, 258, 16)
-	u.label("性能模式", 280, modeY+18, 275, 32, 21, 700, uiText, 0)
-	modeHint := "选择与使用场景匹配的模式"
+	const modeY, modeOptionY, modeOptionH = 88, 160, 202
+	u.card(256, modeY, 996, 300, 16)
+	u.label("性能模式", 280, modeY+18, 275, 32, 21, uiBold, uiText, 0)
 	if u.brand == "endgame" {
-		modeHint = "竞技预设将同时调整传感器帧数、回报率和休眠"
+		u.label("切换预设将同步载入推荐回报率与休眠时间", 585, modeY+18, 643, 32, 13, 400, uiMuted, dtRight)
 	}
-	u.label(modeHint, 585, modeY+18, 643, 32, 13, 400, uiMuted, dtRight)
-	modeName := "未指定"
 	w := (948 - 16*(len(modes)-1)) / len(modes)
 	for i, m := range modes {
 		x := 280 + i*(w+16)
 		id := m.hitID
 		selected := p.Mode == m.id
-		if selected {
-			modeName = m.title
-		}
 		if u.building && !u.busy {
 			u.hit(id, x, modeOptionY, w, modeOptionH, func() {
 				u.change(func() {
@@ -110,36 +122,23 @@ func (u *nativeUI) viewPerformance() {
 				})
 			})
 		}
-		fill, border := u.surface(id, selected, !u.busy)
-		if selected && !u.down(id) && !u.busy {
-			u.grad(x, modeOptionY, w, modeOptionH, 14, fill, uiSelectedBG)
-			u.stroke(x, modeOptionY, w, modeOptionH, 14, 1, border)
-		} else {
-			u.round(x, modeOptionY, w, modeOptionH, 14, fill, border)
-		}
-		if selected {
-			u.dot(x+w-27, 190, 11, uiAccent)
-			u.icon("check", x+w-34, 183, 14, uiText)
-		}
-		u.label(m.title, x+18, 198, w-54, 36, 19, 600, uiText, 0)
-		u.label(m.description, x+18, 250, w-36, 26, 13, 400, uiMuted, 0)
+		u.tuningLargeChoice(m, x, modeOptionY, w, modeOptionH, selected)
 	}
 
-	pollHint := "回报率越高，报告间隔越短；下方为理论报告间隔。"
-	if u.brand == "vaxee" && p.Mode == "standard" {
-		pollHint = "标准模式最高 1000 Hz；切换至竞技模式可使用更高回报率。"
+	const pollY, pollOptionY, pollOptionH = 410, 494, 84
+	u.card(256, pollY, 996, 198, 16)
+	u.label("回报率", 280, pollY+18, 250, 32, 21, uiBold, uiText, 0)
+	standardVaxee := u.brand == "vaxee" && p.Mode == "standard"
+	if standardVaxee {
+		u.chip("切换至竞技模式可解锁 2000 / 4000 Hz", 964, pollY+20, 264, 28, uiAmber, uiAmberBG)
 	}
-	const pollY, pollOptionY, pollOptionH = 370, 448, 124
-	u.card(256, pollY, 996, 236, 16)
-	u.label("回报率", 280, pollY+18, 250, 32, 21, 700, uiText, 0)
-	u.label(pollHint, 542, pollY+18, 686, 32, 13, 400, uiMuted, dtRight)
 	w = 948 / len(rates)
 	u.round(280, pollOptionY-4, 948, pollOptionH+8, 14, uiInputBG, uiInputBorder)
 	for i, option := range rates {
 		x := 280 + i*w
 		id, rate := option.id, option.rate
 		selected := p.Poll == rate
-		enabled := !u.busy && !(u.brand == "vaxee" && p.Mode == "standard" && rate > 1000)
+		enabled := !u.busy && !(standardVaxee && rate > 1000)
 		if u.building && enabled {
 			u.hit(id, x+4, pollOptionY, w-8, pollOptionH, func() {
 				if u.brand == "vaxee" && u.tuningParameters().Mode == "standard" && rate > 1000 {
@@ -155,7 +154,10 @@ func (u *nativeUI) viewPerformance() {
 				})
 			})
 		}
-		col := uiMuted
+		if u.building {
+			continue
+		}
+		col := uiText
 		switch {
 		case selected && enabled && !u.down(id):
 			top := uiAccentTop
@@ -164,27 +166,55 @@ func (u *nativeUI) viewPerformance() {
 			}
 			u.grad(x+4, pollOptionY, w-8, pollOptionH, 12, top, uiAccentBottom)
 			u.round(x+w/2-27, pollOptionY+pollOptionH-7, 54, 2, 1, 0x98C4FF, 0)
-			col = uiText
 		case enabled:
 			fill, border := u.surface(id, selected, true)
 			u.round(x+4, pollOptionY, w-8, pollOptionH, 12, fill, border)
 		default:
 			col = uiDim
 		}
-		u.mono(option.hz, x, pollOptionY+24, w, 31, 20, 700, col, dtCenter)
-		u.mono(option.latency, x, pollOptionY+60, w, 35, 13, 400, col, dtCenter)
+		u.mono(option.hz, x+4, pollOptionY, w-8, pollOptionH, 21, uiBold, col, dtCenter)
 	}
 
-	u.tuningSummary(p, modeName, 630)
+	u.tuningSummary(p)
 }
 
-func (u *nativeUI) tuningSummary(p hub.Parameters, modeName string, y int) {
+func (u *nativeUI) tuningLargeChoice(choice tuningMode, x, y, w, h int, selected bool) {
+	u.tuningChoiceSurface(choice.hitID, x, y, w, h, selected, !u.busy)
+	textY := y + (h-118)/2
+	u.label(choice.title, x+18, textY, w-58, 34, 20, uiBold, uiText, 0)
+	u.label(choice.focus, x+18, textY+51, w-36, 24, 13, 600, uiAccentHover, 0)
+	u.label(choice.description, x+18, textY+84, w-36, 24, 13, 400, uiMuted, 0)
+}
+
+func (u *nativeUI) tuningChoiceSurface(id string, x, y, w, h int, selected, enabled bool) {
 	if u.building {
-		u.text.tuningSummary = tuningSummaryText(u.brand, p, modeName)
+		return
+	}
+	fill, border := u.surface(id, selected, enabled)
+	if selected && enabled && !u.down(id) {
+		u.grad(x, y, w, h, 14, fill, uiSelectedBG)
+		u.stroke(x, y, w, h, 14, 1, border)
+	} else {
+		u.round(x, y, w, h, 14, fill, border)
+	}
+	if selected {
+		mark := uiAccent
+		if !enabled {
+			mark = uiDim
+		}
+		u.dot(x+w-27, y+27, 11, mark)
+		u.icon("check", x+w-34, y+20, 14, uiText)
+	}
+}
+
+func (u *nativeUI) tuningSummary(p hub.Parameters) {
+	const y = 630
+	if u.building {
+		u.text.tuningSummary = tuningSummaryText(u.brand, p)
 		return
 	}
 	u.card(256, y, 996, 132, 16)
-	u.label("当前配置", 280, y+18, 948, 32, 21, 600, uiText, 0)
+	u.label("当前配置", 280, y+18, 948, 32, 21, uiBold, uiText, 0)
 	x := 280
 	for _, text := range u.text.tuningSummary {
 		w := u.labelWidth(text, uiSmall, 600) + 28
@@ -193,20 +223,31 @@ func (u *nativeUI) tuningSummary(p hub.Parameters, modeName string, y int) {
 	}
 }
 
-func tuningSummaryText(brand string, p hub.Parameters, modeName string) []string {
+func tuningSummaryText(brand string, p hub.Parameters) []string {
 	if brand == "endgame" {
 		return strings.Split(endgameSummary(p), " · ")
 	}
-	trajectory := "未指定"
+	modeName := "未指定"
+	for _, option := range tuningModes(brand) {
+		if p.Mode == option.id {
+			modeName = option.title
+			break
+		}
+	}
+	trajectory := "轨迹 保持设备设置"
 	switch p.Trajectory {
 	case "smooth":
-		trajectory = "顺滑"
+		trajectory = "轨迹 顺滑"
 	case "stable":
-		trajectory = "稳定"
+		trajectory = "轨迹 稳定"
 	}
-	text := []string{modeName, strconv.Itoa(p.Poll) + " Hz", "Motion Sync " + onOff(p.MotionSync), "轨迹 " + trajectory}
+	sync := "移动同步 关"
+	if p.MotionSync {
+		sync = "移动同步 开"
+	}
+	text := []string{modeName, fmt.Sprintf("%d Hz", p.Poll), sync, trajectory}
 	if brand == "lamzu" {
-		text = append(text, "休眠 "+strconv.Itoa(p.Sleep)+" 秒")
+		text = append(text, fmt.Sprintf("休眠 %d 秒", p.Sleep))
 	}
 	return text
 }
@@ -220,24 +261,40 @@ func (u *nativeUI) viewParameters() {
 		u.viewEndgameParameters(p)
 	case "lamzu":
 		u.viewLamzuParameters(p)
+		if u.building {
+			// Preview valid input only if the EDIT still represents this model.
+			e := &u.edits[0]
+			if raw, ok := u.editValue("sleep"); ok && e.model == u.text.inputs[0] {
+				if n, err := strconv.Atoi(raw); err == nil && n >= 0 && n <= 65535 {
+					p.Sleep = n
+				}
+			}
+			u.text.sleepDuration = "已关闭"
+			if p.Sleep != 0 {
+				u.text.sleepDuration = fmt.Sprintf("当前：%d 秒", p.Sleep)
+			}
+		}
+		u.chip(u.text.sleepDuration, 1090, 108, 138, 28, uiAccentHover, uiSelectedBG)
 	case "vaxee":
-		u.card(764, 88, 488, 132, 16)
-		u.label("追踪轨迹", 788, 101, 440, 32, 21, 600, uiText, 0)
-		u.label("选择鼠标移动时的追踪表现。", 788, 134, 440, 24, 13, 400, uiMuted, 0)
-		u.tuningTrajectory(p.Trajectory, "顺滑灵敏", "稳定易控", 788, 168, 34, true)
+		u.viewVaxeeParameters(p)
 	}
+	u.tuningSummary(p)
 }
 
 func (u *nativeUI) tuningMotionSync(on bool) {
 	const id = "motionSync"
-	const y, h = 88, 132
-	mid := y + h/2
-	u.card(256, y, 488, h, 16)
-	u.label("Motion Sync", 280, mid-31, 276, 32, 21, 600, uiText, 0)
-	u.label("将传感器采样与报告时序同步。", 280, mid+7, 276, 24, 13, 400, uiMuted, 0)
+	const y = 88
+	w, h, trackX, descriptionW := 488, 132, 674, 364
+	if u.brand == "vaxee" {
+		w, h, trackX, descriptionW = 996, 136, 1182, 878
+	}
+	u.card(256, y, w, h, 16)
+	u.label("移动同步", 280, y+18, 90, 32, 21, uiBold, uiText, 0)
+	u.label("Motion Sync", 378, y+20, 132, 30, 13, 600, uiAccentHover, 0)
+	u.label("对齐传感器采样与回报脉冲，提升微调与跟枪平滑度", 280, y+55, descriptionW, 24, 13, 400, uiMuted, 0)
 	if u.building {
 		if !u.busy {
-			u.hit(id, 574, mid-22, 154, 44, func() {
+			u.hit(id, trackX-8, y+44, 62, 44, func() {
 				u.change(func() {
 					p := u.parameters()
 					p.MotionSync = !p.MotionSync
@@ -246,24 +303,12 @@ func (u *nativeUI) tuningMotionSync(on bool) {
 		}
 		return
 	}
-	u.switchTrack(id, 582, mid-12, 46, 24, on, !u.busy)
-	label, fg, bg := "已关闭", uiMuted, uiControl
-	if on {
-		label, fg, bg = "已开启", uiGreen, uiGreenBG
-	}
-	if u.busy {
-		fg, bg = uiDim, uiInputBG
-	}
-	u.chip(label, 640, mid-13, 80, 26, fg, bg)
+	u.switchTrack(id, trackX, y+54, 46, 24, on, !u.busy)
 }
 
 func (u *nativeUI) viewEndgameParameters(p hub.Parameters) {
 	lodValues := u.endgameLODOptions()
-	lodHint := "普通表面：可选 0.7–1.7 mm"
-	if d := u.selectedDevice(); d != nil && d.GlassMode {
-		lodHint = "Glass Mode：可选 1.0 / 2.0 mm"
-	}
-	u.tuningCard("LOD 静默高度", lodHint, 256, 240, 488, 320)
+	u.tuningCard("静默高度", "鼠标抬起脱离桌面后停止追踪的响应高度", 256, 240, 488, 368)
 	lodIndex := slices.Index(lodValues, p.LOD)
 	if u.building {
 		u.text.lodTrigger = endgameLODLabel(p.LOD)
@@ -273,31 +318,31 @@ func (u *nativeUI) viewEndgameParameters(p hub.Parameters) {
 				func(i int) { u.setLOD(lodValues[i]) })
 		}
 	}
+	if !u.building {
+		u.chip(u.text.lodTrigger, 648, 260, 72, 28, uiAccentHover, uiSelectedBG)
+		if d := u.selectedDevice(); d != nil && d.GlassMode {
+			u.chip("玻璃模式", 556, 260, 82, 28, uiMuted, uiSub)
+		}
+	}
 	u.dropdown("lod", u.text.lodTrigger, 280, 336, 440, 48, !u.busy)
 	u.tuningLODRuler(280, 408, 440, lodValues, lodIndex)
 
 	powerEnabled := p.Poll == 1000
-	powerHint := "仅 1000 Hz 可用 · 0–120 分钟，0 为关闭"
-	hintColor, fieldColor := uiMuted, uiMuted
-	if !powerEnabled {
-		powerHint = "当前回报率非 1000 Hz，省电模式不可用"
-		hintColor, fieldColor = uiAmber, uiDim
+	u.tuningCard("省电模式", "静止达到设定时长后降低无线射频功耗", 764, 88, 488, 224)
+	if powerEnabled {
+		u.chip("仅 1000 Hz", 1110, 108, 118, 28, uiAccentHover, uiSelectedBG)
+	} else {
+		u.chip("需 1000 Hz 回报率", 1096, 108, 132, 28, uiAmber, uiAmberBG)
 	}
-	u.card(764, 88, 488, 224, 16)
-	u.label("Power Saving 省电模式", 788, 106, 440, 32, 21, 600, uiText, 0)
-	u.label(powerHint, 788, 143, 440, 24, 13, 400, hintColor, 0)
-	u.tuningPresets("powerSaving", 788, 174, powerSavingPresets[:], p.PowerSaving, powerEnabled && !u.busy, func(p *hub.Parameters, n int) {
+	u.tuningPresets("powerSaving", 788, 178, powerSavingPresets[:], p.PowerSaving, powerEnabled && !u.busy, func(p *hub.Parameters, n int) {
 		p.PowerSaving = n
 	})
-	u.label("自定义（分钟）", 788, 220, 440, 22, 12, 400, fieldColor, 0)
-	u.input("powerSaving", u.tuningInput(0, p.PowerSaving), 788, 244, 356, 44, powerEnabled)
-	u.label("分钟", 1158, 244, 70, 44, 13, 400, fieldColor, 0)
+	// This field must overlap the open header profile popup; deepSleep must not.
+	u.tuningCustomDuration("powerSaving", "分钟", 0, p.PowerSaving, 788, 244, 44, powerEnabled)
 
-	u.tuningCard("Deep Sleep 深度休眠", "0–120 分钟，0 为关闭", 764, 332, 488, 228)
-	u.tuningPresets("deepSleep", 788, 420, deepSleepPresets[:], p.DeepSleep, !u.busy, func(p *hub.Parameters, n int) { p.DeepSleep = n })
-	u.label("自定义（分钟）", 788, 467, 440, 22, 12, 400, uiMuted, 0)
-	u.input("deepSleep", u.tuningInput(1, p.DeepSleep), 788, 492, 356, 44, true)
-	u.label("分钟", 1158, 492, 70, 44, 13, 400, uiMuted, 0)
+	u.tuningCard("深度休眠", "长时间闲置后关闭传感器进入深度待机", 764, 332, 488, 276)
+	u.tuningPresets("deepSleep", 788, 436, deepSleepPresets[:], p.DeepSleep, !u.busy, func(p *hub.Parameters, n int) { p.DeepSleep = n })
+	u.tuningCustomDuration("deepSleep", "分钟", 1, p.DeepSleep, 788, 522, 44, true)
 }
 
 func (u *nativeUI) setLOD(value int) {
@@ -311,11 +356,21 @@ func (u *nativeUI) tuningInput(slot, value int) string {
 	return u.text.inputs[slot]
 }
 
+func (u *nativeUI) tuningCustomDuration(key, unit string, slot, value, x, y, h int, enabled bool) {
+	col := uiMuted
+	if !enabled {
+		col = uiDim
+	}
+	u.label("自定义时长", x, y, 122, h, 13, 600, col, 0)
+	u.input(key, u.tuningInput(slot, value), x+136, y, 220, h, enabled)
+	u.label(unit, x+370, y, 70, h, 13, 400, col, 0)
+}
+
 func (u *nativeUI) tuningLODRuler(x, y, w int, values []int, selected int) {
 	const inset = 30
 	tickX := func(i int) int { return x + inset + i*(w-2*inset)/(len(values)-1) }
 	railY := y + 36
-	u.round(x, y, w, 116, 12, uiInputBG, uiInputBorder)
+	u.round(x, y, w, 96, 12, uiInputBG, uiInputBorder)
 	u.rectFill(tickX(0), railY, tickX(len(values)-1)-tickX(0), 2, uiControlBorder)
 	left := x
 	for i, value := range values {
@@ -351,63 +406,76 @@ func (u *nativeUI) tuningLODRuler(x, y, w int, values []int, selected int) {
 		}
 		u.mono(text.tick, at-19, y+50, 38, 22, 11, 400, col, dtCenter)
 	}
-	u.label("点击刻度可直接切换", x+12, y+84, w-24, 24, 12, 400, uiMuted, dtCenter)
 }
 
 func (u *nativeUI) viewLamzuParameters(p hub.Parameters) {
 	supported := u.incaTrajectorySupported()
-	hint := "已确认 TR/v1 固件能力。"
-	if !supported {
-		hint = "需连接支持 TR/v1 轨迹切换的固件设备。"
-	}
-	u.tuningCard("追踪轨迹", hint, 256, 240, 488, 320)
-	u.tuningTrajectory(p.Trajectory, "顺滑轨迹", "稳定轨迹", 280, 340, 50, supported)
-	configured := "配置：未指定（保留设备当前设置）"
-	switch p.Trajectory {
-	case "smooth":
-		configured = "配置：顺滑轨迹"
-	case "stable":
-		configured = "配置：稳定轨迹"
-	}
-	applied := "已应用：尚未确认"
-	if d := u.selectedDevice(); d == nil || d.Status == "离线" || d.IdentityStatus == hub.IdentityCached || d.IdentityStatus == hub.IdentityDisconnected {
-		applied = "已应用：离线"
-	} else if supported && d.Applied != nil {
-		switch d.Applied.Trajectory {
-		case "smooth":
-			applied = "已应用：顺滑轨迹"
-		case "stable":
-			applied = "已应用：稳定轨迹"
+	u.tuningCard("追踪轨迹", "调整传感器高速移动与急停时的滤波风格", 256, 240, 488, 368)
+	status, fg, bg := lamzuTrajectoryStatus(u.selectedDevice(), supported)
+	u.chip(status, 590, 260, 130, 28, fg, bg)
+	for i, option := range [...]struct{ id, value, title, first, second string }{
+		{"trajectory:smooth", "smooth", "顺滑轨迹", "减少微动阻尼，", "急停与跟枪更轻快"},
+		{"trajectory:stable", "stable", "稳定轨迹", "增强微幅滤波，", "压枪与定位更扎实"},
+	} {
+		const y, w, h = 336, 214, 128
+		x := 280 + i*226
+		enabled := supported && !u.busy
+		u.registerTrajectory(option.id, option.value, x, y, w, h, enabled)
+		u.tuningChoiceSurface(option.id, x, y, w, h, p.Trajectory == option.value, enabled)
+		title, body := uiText, uiMuted
+		if !enabled {
+			title, body = uiDim, uiDim
 		}
+		u.label(option.title, x+16, y+24, w-56, 30, 18, uiBold, title, 0)
+		u.label(option.first, x+16, y+61, w-32, 21, 13, 400, body, 0)
+		u.label(option.second, x+16, y+82, w-32, 21, 13, 400, body, 0)
 	}
-	u.line(280, 413, 720, 413, 1, uiDivider)
-	u.label(configured, 280, 434, 440, 28, 13, 400, uiText, 0)
-	u.label(applied, 280, 471, 440, 28, 13, 400, uiMuted, 0)
+	const keepID = "trajectory:keep"
+	u.registerTrajectory(keepID, "", 280, 494, 440, 56, !u.busy)
+	u.button(keepID, "保持设备设置", "", 280, 494, 440, 56, tuningStyle(p.Trajectory == ""), !u.busy)
 
-	u.tuningCard("休眠时间", "设置鼠标闲置多久后进入休眠。", 764, 88, 488, 472)
-	u.label("休眠预设", 788, 189, 440, 28, 14, 600, uiText, 0)
-	u.tuningPresets("sleep", 788, 229, sleepPresets[:], p.Sleep, !u.busy, func(p *hub.Parameters, n int) { p.Sleep = n })
-	u.line(788, 309, 1228, 309, 1, uiDivider)
-	u.label("自定义（秒）", 788, 337, 440, 28, 14, 600, uiText, 0)
-	u.input("sleep", u.tuningInput(0, p.Sleep), 788, 381, 356, 48, true)
-	u.label("秒", 1158, 381, 70, 48, 13, 400, uiMuted, 0)
-	u.label("范围：0–65535 秒", 788, 448, 440, 26, 13, 400, uiMuted, 0)
+	u.tuningCard("休眠时间", "鼠标静止达到设定时长后自动进入低功耗休眠", 764, 88, 488, 520)
+	u.label("快捷时长", 788, 228, 440, 28, 14, 600, uiText, 0)
+	u.tuningPresets("sleep", 788, 270, sleepPresets[:], p.Sleep, !u.busy, func(p *hub.Parameters, n int) { p.Sleep = n })
+	u.line(788, 378, 1228, 378, 1, uiDivider)
+	u.tuningCustomDuration("sleep", "秒", 0, p.Sleep, 788, 454, 48, true)
+	u.label("输入 0 秒可关闭自动休眠", 788, 518, 440, 24, 13, 400, uiMuted, 0)
 }
 
-func (u *nativeUI) tuningTrajectory(current, smoothLabel, stableLabel string, x, y, h int, enabled bool) {
-	enabled = enabled && !u.busy
-	for i, option := range [...]struct{ id, value, label string }{
-		{"trajectory:smooth", "smooth", smoothLabel}, {"trajectory:stable", "stable", stableLabel},
-	} {
-		left := x + i*226
-		if u.building && enabled {
-			u.hit(option.id, left, y, 214, h, func() {
-				if u.brand != "lamzu" || u.incaTrajectorySupported() {
-					u.change(func() { u.parameters().Trajectory = option.value })
-				}
-			})
+func lamzuTrajectoryStatus(d *hub.Device, supported bool) (string, uint32, uint32) {
+	switch {
+	case d == nil || d.Status == "离线" || d.IdentityStatus == hub.IdentityCached || d.IdentityStatus == hub.IdentityDisconnected:
+		return "离线", uiMuted, uiSub
+	case !supported:
+		return "需定制固件", uiAmber, uiAmberBG
+	case d.Applied != nil:
+		switch d.Applied.Trajectory {
+		case "smooth":
+			return "已生效：顺滑", uiGreen, uiGreenBG
+		case "stable":
+			return "已生效：稳定", uiGreen, uiGreenBG
 		}
-		u.button(option.id, option.label, "", left, y, 214, h, tuningStyle(current == option.value), enabled)
+	}
+	return "尚未确认", uiMuted, uiSub
+}
+
+func (u *nativeUI) viewVaxeeParameters(p hub.Parameters) {
+	u.tuningCard("追踪轨迹", "调节传感器微动滤波响应风格", 256, 244, 996, 364)
+	for i, option := range vaxeeTrajectories {
+		const y, w, h = 342, 466, 242
+		x := 280 + i*(w+16)
+		u.registerTrajectory(option.hitID, option.id, x, y, w, h, !u.busy)
+		u.tuningLargeChoice(option, x, y, w, h, p.Trajectory == option.id)
+	}
+}
+
+func (u *nativeUI) registerTrajectory(id, value string, x, y, w, h int, enabled bool) {
+	if u.building && enabled {
+		u.hit(id, x, y, w, h, func() {
+			if value == "" || u.brand != "lamzu" || u.incaTrajectorySupported() {
+				u.change(func() { u.parameters().Trajectory = value })
+			}
+		})
 	}
 }
 
@@ -419,7 +487,7 @@ type tuningPreset struct {
 var (
 	powerSavingPresets = [...]tuningPreset{{"powerSaving:0", "关闭", "0", 0}, {"powerSaving:1", "1 分钟", "1", 1}}
 	deepSleepPresets   = [...]tuningPreset{{"deepSleep:0", "关闭", "0", 0}, {"deepSleep:2", "2 分钟", "2", 2}, {"deepSleep:3", "3 分钟", "3", 3}}
-	sleepPresets       = [...]tuningPreset{{"sleep:30", "30 秒", "30", 30}, {"sleep:60", "60 秒", "60", 60}, {"sleep:300", "300 秒", "300", 300}, {"sleep:600", "600 秒", "600", 600}}
+	sleepPresets       = [...]tuningPreset{{"sleep:30", "30 秒", "30", 30}, {"sleep:60", "1 分钟", "60", 60}, {"sleep:300", "5 分钟", "300", 300}, {"sleep:600", "10 分钟", "600", 600}}
 )
 
 func (u *nativeUI) tuningPresets(key string, x, y int, choices []tuningPreset, current int, enabled bool, set func(*hub.Parameters, int)) {
