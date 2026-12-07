@@ -35,6 +35,11 @@ func mergeMouseIdentity(current *Device, previous Device) bool {
 			current.MousePID = previous.MousePID
 			current.IdentityCode = previous.IdentityCode
 			current.IdentitySource = previous.IdentitySource
+			if current.Brand == "moondrop" {
+				current.Firmware = previous.Firmware
+				current.MicENCSupported = previous.MicENCSupported
+				current.MicGainSupported = previous.MicGainSupported
+			}
 			current.IdentityStatus = IdentityCached
 			if current.Brand == "vaxee" {
 				current.Name = previous.Name

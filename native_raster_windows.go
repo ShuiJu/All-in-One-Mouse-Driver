@@ -795,6 +795,17 @@ func (c *renderCanvas) rasterIcon(name string, originX, originY, scale float32, 
 	case "mouse":
 		box(5.5, 2.8, 18.5, 21.2, 6.5)
 		line(12, 6.5, 12, 10.5)
+	case "headset":
+		// Clip the lower half of an SDF ring to form an arc. Short vertical
+		// extensions join the arc to the rounded cushion outlines.
+		cy := originY + 11*scale
+		c.rasterDrawRound(originX+3*scale, originY+2*scale, originX+21*scale, originY+20*scale,
+			9*scale, min(c.h, int(cy+0.5)), rasterRoundStyle{border: color, alpha: 255, stroke: width, outline: true})
+		line(3.9, 10.5, 3.9, 13)
+		line(20.1, 10.5, 20.1, 13)
+		box(3.2, 12, 8.3, 19, 2.55)
+		box(15.7, 12, 20.8, 19, 2.55)
+		path(19, 19, 17, 21, 12.5, 21)
 	case "download":
 		path(4.5, 15, 4.5, 19, 6, 20.5, 18, 20.5, 19.5, 19, 19.5, 15)
 		line(12, 3.5, 12, 15.5)

@@ -245,6 +245,8 @@ func TestReconnectRetriesAndPartialFailure(t *testing.T) {
 func TestDiscoveryErrorRetainsDevicesUntilActivity(t *testing.T) {
 	e, hw, _, _ := setup(t)
 	e.Tick()
+	known := hw.devices
+	hw.devices = nil
 	hw.discoverErr = errors.New("mouse sleeping")
 	e.DevicesChanged()
 	e.Tick()
@@ -253,6 +255,7 @@ func TestDiscoveryErrorRetainsDevicesUntilActivity(t *testing.T) {
 		t.Fatalf("sleeping discovery lost state: devices=%d recovery=%v", len(s.Devices), e.NeedsRecovery())
 	}
 	writes := len(hw.writes)
+	hw.devices = known
 	hw.discoverErr = nil
 	if !e.NotifyMouseActivity(`\\?\hid#vid_37b0&pid_0010&mi_02#l1`) {
 		t.Fatal("known recovery activity was not accepted")
@@ -269,6 +272,28 @@ func TestDiscoveryErrorRetainsDevicesUntilActivity(t *testing.T) {
 		t.Fatalf("activity did not recover devices: writes=%d recovery=%v", len(hw.writes), e.NeedsRecovery())
 	}
 }
+func TestPartialScanKeepsObservedDevicesOnline(t *testing.T) {
+	e, hw, fg, _ := setup(t)
+	e.Tick()
+	hw.devices = hw.devices[:1]
+	hw.discoverErr = errors.New("unrelated HID interface disappeared")
+	*fg = "cs2.exe"
+	e.DevicesChanged()
+	e.Tick()
+	s := e.Snapshot()
+	if s.Error == "" || len(s.Devices) != 3 || !e.NeedsRecovery() {
+		t.Fatalf("partial discovery did not retain missing recovery targets: %+v", s.Devices)
+	}
+	if len(hw.writes) != 4 || hw.writes[3] != "l1" || s.Devices[0].Profile != "game" || s.Devices[0].Status == "离线" {
+		t.Fatalf("partial discovery blocked verified device: writes=%v, device=%+v", hw.writes, s.Devices[0])
+	}
+	for _, d := range s.Devices[1:] {
+		if d.Status != "离线" || d.Applied != nil {
+			t.Fatalf("unobserved device reported as current: %+v", d)
+		}
+	}
+}
+
 func TestRecoveryActivityCoalesces(t *testing.T) {
 	e, _, _, _ := setup(t)
 	e.Tick()

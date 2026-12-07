@@ -584,7 +584,7 @@ func TestCanvasBatteryIconStates(t *testing.T) {
 var renderIconNames = [...]string{
 	"home", "perf", "tune", "profiles", "info", "settings",
 	"chevron-left", "chevron-right", "chevron-down", "plus", "close", "check",
-	"copy", "trash", "arrow-up-right", "grip", "power", "mouse", "download", "target",
+	"copy", "trash", "arrow-up-right", "grip", "power", "mouse", "headset", "download", "target",
 }
 
 func TestCanvasVectorIcons(t *testing.T) {
@@ -680,6 +680,28 @@ func TestCanvasVectorIcons(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestHeadsetIconGeometry(t *testing.T) {
+	c := newMemoryCanvas(24, 24)
+	c.clear(0)
+	c.drawVectorIcon("headset", 0, 0, 24, 0xffffff, 255)
+	for _, point := range []struct {
+		name string
+		x, y int
+	}{
+		{"headband", 11, 3},
+		{"left earcup", 3, 15},
+		{"right earcup", 20, 15},
+		{"mic boom", 14, 20},
+	} {
+		if peak := pixelAt(c, point.x, point.y)[0]; peak < 128 {
+			t.Errorf("missing %s: coverage %d", point.name, peak)
+		}
+	}
+	for _, p := range [][2]int{{12, 11}, {5, 15}, {18, 15}, {7, 21}} {
+		requireRenderPixel(t, c, p[0], p[1], renderPixel{0, 0, 0, 255})
 	}
 }
 

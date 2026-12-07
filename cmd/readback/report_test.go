@@ -3,11 +3,13 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"reflect"
 	"slices"
 	"testing"
 
 	"mousehub/internal/endgame"
+	"mousehub/internal/moondrop"
 )
 
 func TestReadbackPreservesDevicesWithIdenticalOrEmptyModels(t *testing.T) {
@@ -43,5 +45,29 @@ func TestReadbackPreservesDevicesWithIdenticalOrEmptyModels(t *testing.T) {
 	}
 	if !reflect.DeepEqual(got.Devices, want) {
 		t.Fatalf("readback entries or data missing: %s", forward)
+	}
+}
+
+func TestMoondropReadbackJSON(t *testing.T) {
+	d := moondrop.DeviceInfo{PID: moondrop.GM01ProPID, Path: "receiver"}
+	z := 0
+	for _, tt := range []struct {
+		name string
+		snap moondrop.Snapshot
+		err  error
+		want string
+	}{
+		{"offline", moondrop.Snapshot{}, moondrop.ErrHeadsetOffline, `{"brand":"moondrop","path":"receiver","model":"MOONDROP GM01 Pro","headset":{"online":false}}`},
+		{"old firmware", moondrop.Snapshot{Online: true, Firmware: "1.4.3", Battery: &z}, nil, `{"brand":"moondrop","path":"receiver","model":"MOONDROP GM01 Pro","headset":{"online":true,"firmware":"1.4.3","battery":0}}`},
+		{"controls disabled", moondrop.Snapshot{Online: true, Settings: moondrop.Settings{ENCSupported: true, GainSupported: true}}, nil, `{"brand":"moondrop","path":"receiver","model":"MOONDROP GM01 Pro","headset":{"online":true,"micEnc":false,"micGainEnabled":false,"micGain":0}}`},
+		{"controls enabled at maximum gain", moondrop.Snapshot{Online: true, Settings: moondrop.Settings{ENCSupported: true, GainSupported: true, MicENC: true, MicGainEnabled: true, MicGain: 15}}, nil, `{"brand":"moondrop","path":"receiver","model":"MOONDROP GM01 Pro","headset":{"online":true,"micEnc":true,"micGainEnabled":true,"micGain":15}}`},
+		{"I/O error", moondrop.Snapshot{}, errors.New("access denied"), `{"brand":"moondrop","path":"receiver","model":"MOONDROP GM01 Pro","error":"access denied"}`},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := json.Marshal(moondropReadback(d, tt.snap, tt.err))
+			if err != nil || string(got) != tt.want {
+				t.Fatalf("got %s (%v), want %s", got, err, tt.want)
+			}
+		})
 	}
 }

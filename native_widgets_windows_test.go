@@ -18,8 +18,10 @@ func uiFixture(view, brand string) *nativeUI {
 	_ = c.Bind("notepad.exe", "daily")
 	_ = c.Bind("valorant.exe", "game")
 	_ = c.Bind("apex.exe", "game")
-	devices, _ := (readOnlyHardware{}).Discover()
-	if brand != "endgame" {
+	devices, _ := (readOnlyHardware{allBrands: brand == "moondrop"}).Discover()
+	if brand == "moondrop" {
+		devices = devices[3:4]
+	} else if brand != "endgame" {
 		devices = []hub.Device{{ID: "test-device", Brand: brand, Name: brand + " device", TrajectorySupported: true, IdentityStatus: hub.IdentityCurrent}}
 	}
 	return &nativeUI{view: view, uiWindow: uiWindow{width: uiWidth, height: uiHeight}, config: hub.Clone(c),
@@ -449,6 +451,35 @@ func TestObsidianViewsOffscreen(t *testing.T) {
 	}
 }
 
+func TestHeadsetNavigationKeepsPerformanceRoute(t *testing.T) {
+	u := uiFixture("home", "moondrop")
+	u.layout()
+	if got := uiPages[1].titleForBrand(u.brand); got != "麦克风设置" {
+		t.Fatalf("headset navigation title = %q", got)
+	}
+	if got := uiPages[1].titleForBrand("endgame"); got != "性能调校" {
+		t.Fatalf("mouse navigation title = %q", got)
+	}
+	clickTuningControl(t, u, "nav:performance")
+	if u.view != "performance" {
+		t.Fatalf("microphone settings routed to %q", u.view)
+	}
+}
+
+func TestSettingsSupportedBrandsFit(t *testing.T) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	u := uiFixture("settings", "moondrop")
+	if !u.canvas.ensure(0, u.width, u.height) {
+		t.Fatal("cannot allocate offscreen DIB")
+	}
+	defer u.canvas.destroy()
+	defer u.fonts.destroy()
+	if w := u.labelWidth(supportedBrandList, 13, 500); w > 300 {
+		t.Fatalf("supported brands label is %d px wide; 300 px available", w)
+	}
+}
+
 func BenchmarkObsidianViews(b *testing.B) {
 	bench := func(name, view, popup, brand string) {
 		b.Run(name, func(b *testing.B) {
@@ -461,6 +492,9 @@ func BenchmarkObsidianViews(b *testing.B) {
 					runtime.LockOSThread()
 					defer runtime.UnlockOSThread()
 					u := uiFixture(view, brand)
+					if brand == "moondrop" && (view == "performance" || view == "parameters") {
+						u.editingProfile = "game"
+					}
 					if popup == "header:profile" {
 						for i := range 8 {
 							u.config.Profiles = append(u.config.Profiles, hub.Profile{ID: fmt.Sprint(i), Name: fmt.Sprintf("Profile %d", i)})
@@ -498,4 +532,8 @@ func BenchmarkObsidianViews(b *testing.B) {
 		bench(brand+"-performance", "performance", "", brand)
 		bench(brand+"-parameters", "parameters", "", brand)
 	}
+	for _, page := range uiPages {
+		bench("moondrop-"+page.id, page.id, "", "moondrop")
+	}
+	bench("moondrop-mic-gain-popup-scrolled", "parameters", "micGain", "moondrop")
 }

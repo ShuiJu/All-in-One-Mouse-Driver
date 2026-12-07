@@ -2,15 +2,24 @@ package hub
 
 import (
 	"fmt"
+
 	"mousehub/internal/endgame"
 	"mousehub/internal/lamzu"
+	"mousehub/internal/moondrop"
 	"mousehub/internal/vaxee"
 )
 
 func (WindowsHardware) ReadSettings(d Device) (Parameters, error) {
 	p := Parameters{}
+	if d.Brand == "moondrop" {
+		settings, err := moondrop.ReadSettings(d.hid.m)
+		if err != nil {
+			return p, err
+		}
+		return moondropParameters(settings), nil
+	}
 	if d.Brand == "endgame" {
-		settings, err := endgame.ReadSettings(d.e)
+		settings, err := endgame.ReadSettings(d.hid.e)
 		if err != nil {
 			return p, err
 		}
@@ -19,7 +28,7 @@ func (WindowsHardware) ReadSettings(d Device) (Parameters, error) {
 	if d.Brand == "vaxee" {
 		values := map[byte][]byte{}
 		for _, cmd := range []byte{7, 8, 0x13} {
-			b, err := vaxee.QuerySetting(d.v, cmd)
+			b, err := vaxee.QuerySetting(d.hid.v, cmd)
 			if err != nil {
 				return p, err
 			}
@@ -56,7 +65,7 @@ func readLamzuSettings(d Device, readTrajectory bool) (Parameters, error) {
 	var p Parameters
 	values := map[byte][]byte{}
 	for _, cmd := range []byte{0x80, 0x89, 0x8b, 0x93, 0x87} {
-		b, err := lamzu.QuerySetting(d.l, cmd)
+		b, err := lamzu.QuerySetting(d.hid.l, cmd)
 		if err != nil {
 			return p, err
 		}
@@ -87,7 +96,7 @@ func readLamzuSettings(d Device, readTrajectory bool) (Parameters, error) {
 	p.MotionSync = ms == 1
 	p.Sleep = int(values[0x87][7])<<8 | int(values[0x87][8])
 	if readTrajectory {
-		trajectory, err := lamzu.ReadTrajectory(d.l)
+		trajectory, err := lamzu.ReadTrajectory(d.hid.l)
 		if err != nil {
 			return p, err
 		}

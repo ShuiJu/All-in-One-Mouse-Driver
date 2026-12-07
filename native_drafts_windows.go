@@ -34,6 +34,9 @@ func (u *nativeUI) overlayEdits(c *hub.Config) error {
 			*field.value = n
 		}
 	}
+	if raw, ok := u.editValue("micGain"); ok && !applyMicGainEdit(&p, raw) {
+		return errMicGainRange
+	}
 	name, hasName := u.editValue("name")
 	if hasName {
 		if err := validateEditText("配置名称", name, true); err != nil {
@@ -188,9 +191,13 @@ func (u *nativeUI) parkInvalidEdits() {
 		if !spec.enabled || e == nil || e.context != u.editContext(e.key) || e.model == e.text {
 			continue
 		}
-		if u.parkedEdits == nil {
-			u.parkedEdits = make(map[uiEditKey]string)
-		}
-		u.parkedEdits[uiEditKey{e.key, e.context}] = e.text
+		u.parkEdit(e)
 	}
+}
+
+func (u *nativeUI) parkEdit(e *uiEdit) {
+	if u.parkedEdits == nil {
+		u.parkedEdits = make(map[uiEditKey]string)
+	}
+	u.parkedEdits[uiEditKey{e.key, e.context}] = e.text
 }

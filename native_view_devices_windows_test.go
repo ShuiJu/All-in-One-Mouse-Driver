@@ -159,3 +159,69 @@ func TestOverviewDeviceDetailsAndRenameControl(t *testing.T) {
 		t.Errorf("overview fallback details = %+v; want %+v", got, want)
 	}
 }
+
+func TestHomeHeadsetReadbackAndStandby(t *testing.T) {
+	u := uiFixture("home", "moondrop")
+	percent := 76
+	u.state.Devices = []hub.Device{{
+		ID: "headset", Brand: "moondrop", Name: "MOONDROP GM01", MouseModel: "MOONDROP GM01",
+		IdentityStatus: hub.IdentityCurrent, Firmware: "1.5.0", Battery: &percent,
+		Applied: &hub.Parameters{MicENC: true, MicGainEnabled: true, MicGain: 7},
+	}}
+	u.layout()
+	if got, want := u.text.homeSummary, ([3]string{"双麦降噪 开", "数字增益 +7 dB", "固件 v1.5.0"}); got != want {
+		t.Errorf("headset readback = %q; want %q", got, want)
+	}
+	if u.text.homePrimary != "麦克风设置" || u.text.batteryPercent != "76%" || u.text.batteryCharge != "2.4G 无线" {
+		t.Errorf("headset controls/battery = %q / %q / %q", u.text.homePrimary, u.text.batteryPercent, u.text.batteryCharge)
+	}
+	hitCenter(t, u, "home.performance")
+	hitCenter(t, u, "home.advanced")
+	d := &u.state.Devices[0]
+	d.Applied, d.Firmware, d.Battery = nil, "", nil
+	u.state.Config = hub.DefaultConfig()
+	u.layout()
+	if got, want := u.text.homeSummary, ([3]string{"原声拾音", "数字增益 +15 dB", "2.4G 无线"}); got != want {
+		t.Errorf("headset profile fallback = %q; want %q", got, want)
+	}
+	if u.text.batteryPercent != "电量未知" || u.text.batteryCharge != "" {
+		t.Errorf("unknown headset battery = %q / %q", u.text.batteryPercent, u.text.batteryCharge)
+	}
+	d.IdentityStatus = hub.IdentityCached
+	d.Firmware = "1.5.0"
+	u.layout()
+	if got, want := u.text.homeSummary, ([3]string{"双麦降噪 —", "数字增益 —", "待机离线"}); got != want {
+		t.Errorf("standby summary = %q; want %q", got, want)
+	}
+	if u.text.homeSubtitle != "接收器在线 · 开启耳机电源后自动同步" || u.text.deviceCount != "0" {
+		t.Errorf("standby subtitle/device count = %q / %q", u.text.homeSubtitle, u.text.deviceCount)
+	}
+}
+
+func TestOverviewHeadsetFirmware(t *testing.T) {
+	u := uiFixture("overview", "moondrop")
+	u.state.Devices = []hub.Device{{ID: "headset", Brand: "moondrop", Name: "MOONDROP GM01", IdentityStatus: hub.IdentityUnavailable}}
+	u.layout()
+	if got := u.text.overviewDetails[0]; got != (uiDeviceDetail{"硬件型号", "MOONDROP GM01"}) {
+		t.Errorf("headset without known firmware: %+v", got)
+	}
+	d := &u.state.Devices[0]
+	d.IdentityStatus, d.MouseModel, d.Firmware = hub.IdentityCached, "MOONDROP GM01", "1.5.0"
+	u.layout()
+	if got := u.text.overviewDetails[0]; got != (uiDeviceDetail{"硬件型号", "MOONDROP GM01 · 固件 v1.5.0"}) {
+		t.Errorf("headset with cached firmware: %+v", got)
+	}
+}
+
+func TestOfflineHeadsetVisualUsesBrandSilhouette(t *testing.T) {
+	u := uiFixture("home", "lamzu")
+	u.width, u.height = uiWidth, uiHeight
+	u.canvas = *newMemoryCanvas(240, 240)
+	u.canvas.clear(0)
+	u.deviceVisual(&hub.Device{Brand: "moondrop", IdentityStatus: hub.IdentityCached}, 0, 0, 240, 240)
+	// The centered 160px silhouette has its headband here, above the earcups.
+	requireRenderPixel(t, &u.canvas, 120, 60, renderPixel{0x5e, 0x3f, 0xf4, 255})
+	if got := pixelAt(&u.canvas, 120, 120); got[2] >= 100 {
+		t.Errorf("headset center should show only the brand glow, got %v", got)
+	}
+}

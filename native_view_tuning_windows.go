@@ -87,6 +87,10 @@ var endgameLODText = func() [21]lodText {
 
 func (u *nativeUI) viewPerformance() {
 	p := u.tuningParameters()
+	if u.brand == "moondrop" {
+		u.viewHeadsetPerformance(p)
+		return
+	}
 	modes := tuningModes(u.brand)
 	rates := pollOptions[1:]
 	switch u.brand {
@@ -122,7 +126,7 @@ func (u *nativeUI) viewPerformance() {
 				})
 			})
 		}
-		u.tuningLargeChoice(m, x, modeOptionY, w, modeOptionH, selected)
+		u.tuningLargeChoice(m, x, modeOptionY, w, modeOptionH, selected, !u.busy)
 	}
 
 	const pollY, pollOptionY, pollOptionH = 410, 494, 84
@@ -178,12 +182,16 @@ func (u *nativeUI) viewPerformance() {
 	u.tuningSummary(p)
 }
 
-func (u *nativeUI) tuningLargeChoice(choice tuningMode, x, y, w, h int, selected bool) {
-	u.tuningChoiceSurface(choice.hitID, x, y, w, h, selected, !u.busy)
+func (u *nativeUI) tuningLargeChoice(choice tuningMode, x, y, w, h int, selected, enabled bool) {
+	u.tuningChoiceSurface(choice.hitID, x, y, w, h, selected, enabled)
 	textY := y + (h-118)/2
-	u.label(choice.title, x+18, textY, w-58, 34, 20, uiBold, uiText, 0)
-	u.label(choice.focus, x+18, textY+51, w-36, 24, 13, 600, uiAccentHover, 0)
-	u.label(choice.description, x+18, textY+84, w-36, 24, 13, 400, uiMuted, 0)
+	title, focus, description := uiText, uiAccentHover, uiMuted
+	if !enabled {
+		title, focus, description = uiDim, uiDim, uiDim
+	}
+	u.label(choice.title, x+18, textY, w-58, 34, 20, uiBold, title, 0)
+	u.label(choice.focus, x+18, textY+51, w-36, 24, 13, 600, focus, 0)
+	u.label(choice.description, x+18, textY+84, w-36, 24, 13, 400, description, 0)
 }
 
 func (u *nativeUI) tuningChoiceSurface(id string, x, y, w, h int, selected, enabled bool) {
@@ -224,6 +232,10 @@ func (u *nativeUI) tuningSummary(p hub.Parameters) {
 }
 
 func tuningSummaryText(brand string, p hub.Parameters) []string {
+	if brand == "moondrop" {
+		text := headsetSummary(p)
+		return text[:]
+	}
 	if brand == "endgame" {
 		return strings.Split(endgameSummary(p), " · ")
 	}
@@ -254,6 +266,10 @@ func tuningSummaryText(brand string, p hub.Parameters) []string {
 
 func (u *nativeUI) viewParameters() {
 	p := u.tuningParameters()
+	if u.brand == "moondrop" {
+		u.viewHeadsetParameters(p)
+		return
+	}
 	u.tuningMotionSync(p.MotionSync)
 
 	switch u.brand {
@@ -465,7 +481,7 @@ func (u *nativeUI) viewVaxeeParameters(p hub.Parameters) {
 		const y, w, h = 342, 466, 242
 		x := 280 + i*(w+16)
 		u.registerTrajectory(option.hitID, option.id, x, y, w, h, !u.busy)
-		u.tuningLargeChoice(option, x, y, w, h, p.Trajectory == option.id)
+		u.tuningLargeChoice(option, x, y, w, h, p.Trajectory == option.id, !u.busy)
 	}
 }
 

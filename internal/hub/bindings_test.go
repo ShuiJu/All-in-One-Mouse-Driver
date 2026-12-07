@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"mousehub/internal/endgame"
 	"mousehub/internal/lamzu"
+	"mousehub/internal/moondrop"
 	"mousehub/internal/vaxee"
 	"os"
 	"path/filepath"
@@ -60,7 +61,7 @@ func TestSameModelDeviceSettingsRemainIndependent(t *testing.T) {
 	}
 }
 func TestInstanceIDsDoNotDependOnEnumerationOrder(t *testing.T) {
-	ds := []Device{{Brand: "vaxee", path: "port1", v: vaxee.VaxeeDeviceInfo{ContainerID: "a"}}, {Brand: "vaxee", path: "port2", v: vaxee.VaxeeDeviceInfo{ContainerID: "b"}}}
+	ds := []Device{{Brand: "vaxee", path: "port1", hid: deviceHandles{v: vaxee.VaxeeDeviceInfo{ContainerID: "a"}}}, {Brand: "vaxee", path: "port2", hid: deviceHandles{v: vaxee.VaxeeDeviceInfo{ContainerID: "b"}}}}
 	assignDeviceIDs(ds)
 	if ds[0].ID == ds[1].ID {
 		t.Fatal("different containers shared a device ID")
@@ -76,7 +77,7 @@ func TestInstanceIDsDoNotDependOnEnumerationOrder(t *testing.T) {
 	if single[0].ID != ds[0].ID {
 		t.Fatal("unplugging a peer changed identity")
 	}
-	one := []Device{{Brand: "vaxee", path: "port1", v: vaxee.VaxeeDeviceInfo{ContainerID: "stable-container"}}}
+	one := []Device{{Brand: "vaxee", path: "port1", hid: deviceHandles{v: vaxee.VaxeeDeviceInfo{ContainerID: "stable-container"}}}}
 	assignDeviceIDs(one)
 	id := one[0].ID
 	one[0].path = "port2"
@@ -108,9 +109,10 @@ func TestInstanceIDsUsePhysicalPathWithoutContainer(t *testing.T) {
 
 func TestContainerIDsTakePrecedenceForAllBrands(t *testing.T) {
 	ds := []Device{
-		{Brand: "lamzu", path: "port-one", l: lamzu.LamzuDeviceInfo{ContainerID: "a"}},
-		{Brand: "vaxee", path: "port-one", v: vaxee.VaxeeDeviceInfo{ContainerID: "b"}},
-		{Brand: "endgame", path: "port-one", e: endgame.DeviceInfo{ContainerID: "c"}},
+		{Brand: "lamzu", path: "port-one", hid: deviceHandles{l: lamzu.LamzuDeviceInfo{ContainerID: "a"}}},
+		{Brand: "vaxee", path: "port-one", hid: deviceHandles{v: vaxee.VaxeeDeviceInfo{ContainerID: "b"}}},
+		{Brand: "endgame", path: "port-one", hid: deviceHandles{e: endgame.DeviceInfo{ContainerID: "c"}}},
+		{Brand: "moondrop", path: "port-one", hid: deviceHandles{m: moondrop.DeviceInfo{ContainerID: "d"}}},
 	}
 	assignDeviceIDs(ds)
 	for _, d := range ds {
@@ -160,6 +162,12 @@ func TestV1MigrationPreservesValuesAndWritesBackup(t *testing.T) {
 	endgame := c.Profiles[1].Settings["endgame"]
 	if endgame == nil || *endgame != (Parameters{Mode: "competitive", Poll: 4000, LOD: 10, DeepSleep: 3}) {
 		t.Fatalf("v1 migration lost Endgame game defaults: %+v", endgame)
+	}
+	gm01 := Device{Brand: "moondrop"}
+	for _, p := range c.Profiles {
+		if got := p.ForDevice(gm01); got != (Parameters{MicGainEnabled: true, MicGain: 15}) {
+			t.Fatalf("v1 profile %s microphone defaults: %+v", p.ID, got)
+		}
 	}
 	backup, _ := os.ReadFile(path + ".v1.bak")
 	if string(backup) != old {

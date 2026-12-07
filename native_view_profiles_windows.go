@@ -306,6 +306,8 @@ func (u *nativeUI) captureProgram(id string) {
 	}, "请切换到目标程序")
 }
 
+const supportedBrandList = "LAMZU · VAXEE · Endgame · MOONDROP"
+
 func (u *nativeUI) viewSettings() {
 	u.card(256, 82, 416, 256, 16)
 	u.label("迁移旧版配置", 276, 102, 376, 36, 23, 700, uiText, 0)
@@ -325,7 +327,7 @@ func (u *nativeUI) viewSettings() {
 	u.label("Mouse Hub", 312, 420, 152, 38, 21, 650, uiText, 0)
 	u.chip(appVersion, 476, 427, 66, 24, uiAccentHover, uiSelectedBG)
 	for i, row := range [...]struct{ label, value string }{
-		{"支持品牌", "LAMZU · VAXEE · Endgame Gear"},
+		{"支持品牌", supportedBrandList},
 		{"数据目录", u.data},
 	} {
 		y := 468 + i*34

@@ -99,6 +99,7 @@ const (
 	qaNoPopup = iota
 	qaLODPopup
 	qaProfilePopup
+	qaMicGainPopup
 )
 
 var winDefWindow = user32.NewProc("DefWindowProcW")
@@ -218,9 +219,6 @@ func newNativeUI(e *hub.Engine, data string) (*nativeUI, error) {
 	started := false
 	defer func() {
 		if !started {
-			if u.hwnd != 0 {
-				user32.NewProc("DestroyWindow").Call(u.hwnd)
-			}
 			u.cleanup()
 		}
 	}()
@@ -381,7 +379,11 @@ func nativeWndProc(hwnd, msg, wp, lp uintptr) uintptr {
 		}
 		return 0
 	case wmMouseWheel:
+		before := u.menuScroll
 		if u.scrollPopup(int(int16(wp >> 16))) {
+			if qaMode && before != u.menuScroll {
+				return 1
+			}
 			return 0
 		}
 	case wmKeyDown: // EDIT key messages are also handled in run.
@@ -445,6 +447,8 @@ func nativeWndProc(hwnd, msg, wp, lp uintptr) uintptr {
 			u.toggleDropdown("lod")
 		case qaProfilePopup:
 			u.toggleDropdown("header:profile")
+		case qaMicGainPopup:
+			u.toggleDropdown("micGain")
 		}
 		if u.activeDropdown() != nil {
 			return 1
@@ -500,7 +504,7 @@ const deviceInterfaceNameOffset = 28
 // UTF-16 interface name. Ignore global devnode broadcasts: HID registration
 // already supplies the interface-specific arrival/removal notifications.
 func deviceNotificationPath(lp uintptr) string {
-	var header struct{ size, deviceType, reserved uint32 }
+	var header struct{ size, deviceType, _ uint32 }
 	if !copyWindowMessageData(lp, unsafe.Pointer(&header), unsafe.Sizeof(header)) {
 		return ""
 	}
@@ -526,7 +530,10 @@ func (u *nativeUI) run(hidden bool) {
 	}
 	var m winMsg
 	for {
-		r, _, _ := user32.NewProc("GetMessageW").Call(uintptr(unsafe.Pointer(&m)), 0, 0, 0)
+		r, _, err := user32.NewProc("GetMessageW").Call(uintptr(unsafe.Pointer(&m)), 0, 0, 0)
+		if int32(r) < 0 {
+			log.Printf("GetMessageW: %v", err)
+		}
 		if int32(r) <= 0 {
 			break
 		}
@@ -639,6 +646,9 @@ func (u *nativeUI) resumeCanvas() {
 		u.config = hub.Clone(u.state.Config)
 	}
 	u.engine.SetVisible(true)
+	if !qaMode {
+		u.engine.RefreshDevices()
+	}
 }
 
 func (u *nativeUI) show() {
@@ -678,15 +688,17 @@ func (u *nativeUI) cleanup() {
 			user32.NewProc("UnregisterDeviceNotification").Call(u.deviceNotify)
 		}
 		winTrayIcon.Call(nimDelete, uintptr(unsafe.Pointer(&u.tray)))
-		nativeCurrent = nil
 		u.destroyEdits()
+		if u.hwnd != 0 {
+			if valid, _, _ := user32.NewProc("IsWindow").Call(u.hwnd); valid != 0 {
+				winDestroy.Call(u.hwnd)
+			}
+		}
+		nativeCurrent = nil
 		u.canvas.destroy()
 		u.fonts.destroy()
-		releaseEmbeddedAssets()
 		user32.NewProc("UnregisterClassW").Call(uintptr(unsafe.Pointer(utf(windowClassName()))), u.instance)
-		if instanceHandle != 0 {
-			syscall.CloseHandle(syscall.Handle(instanceHandle))
-		}
+		releaseEmbeddedAssets()
 	})
 }
 func (u *nativeUI) trayMenu() {

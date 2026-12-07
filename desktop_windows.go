@@ -102,9 +102,7 @@ func message(s string) {
 	user32.NewProc("MessageBoxW").Call(0, uintptr(unsafe.Pointer(utf(s))), uintptr(unsafe.Pointer(utf("Mouse Hub"))), 0x10)
 }
 
-var instanceHandle uintptr
-
-func singleInstance() bool {
+func singleInstance() syscall.Handle {
 	mutex := `Local\MouseHub.SingleInstance`
 	if qaMode {
 		mutex += ".QA"
@@ -114,19 +112,18 @@ func singleInstance() bool {
 	h, _, err := kernel32.NewProc("CreateMutexW").Call(0, 0, uintptr(unsafe.Pointer(utf(mutex))))
 	if h == 0 {
 		message("无法创建应用实例：" + err.Error())
-		return false
+		return 0
 	}
-	instanceHandle = h
 	if err == syscall.Errno(183) {
 		hwnd, _, _ := user32.NewProc("FindWindowW").Call(uintptr(unsafe.Pointer(utf(windowClassName()))), 0)
 		if hwnd != 0 {
 			user32.NewProc("PostMessageW").Call(hwnd, appShow, 0, 0)
 			syscall.CloseHandle(syscall.Handle(h))
-			return false
+			return 0
 		}
 		// Mutex exists but no window: treat as abandoned peer and continue as the live instance.
 	}
-	return true
+	return syscall.Handle(h)
 }
 
 type notifyIcon struct {

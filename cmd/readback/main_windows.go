@@ -8,6 +8,7 @@ import (
 
 	"mousehub/internal/endgame"
 	"mousehub/internal/lamzu"
+	"mousehub/internal/moondrop"
 	"mousehub/internal/vaxee"
 )
 
@@ -74,6 +75,12 @@ func main() {
 			entry.Settings = &s
 		}
 		out.Devices = append(out.Devices, entry)
+	}
+	ms, err := moondrop.Enumerate()
+	out.addDiscoveryError("moondrop", err)
+	for _, d := range ms {
+		s, err := moondrop.Inspect(d)
+		out.Devices = append(out.Devices, moondropReadback(d, s, err))
 	}
 	out.sortDevices()
 	enc := json.NewEncoder(os.Stdout)

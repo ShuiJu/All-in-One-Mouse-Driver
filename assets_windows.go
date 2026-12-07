@@ -13,7 +13,8 @@ import (
 	"unsafe"
 )
 
-//go:embed assets/app.ico assets/mice/*.png
+//go:embed assets/app.ico assets/mice/vaxee-*.png assets/mice/lamzu-*.png assets/mice/endgame-*.png
+//go:embed assets/mice/moondrop-gm01.png
 var embeddedAssets embed.FS
 
 type rgbaBitmap struct {
@@ -246,6 +247,9 @@ func releaseEmbeddedAssets() {
 }
 
 func mouseAssetKey(d *hub.Device) string {
+	if d != nil && d.Brand == "moondrop" && deviceOnline(d) {
+		return "moondrop-gm01"
+	}
 	if d == nil || d.IdentityStatus == hub.IdentityCached || d.IdentityStatus == hub.IdentityUnavailable || d.IdentityStatus == hub.IdentityDisconnected {
 		return ""
 	}

@@ -200,6 +200,21 @@ func TestQAEndgameFixtureIsReadOnlyOP1w4KV2(t *testing.T) {
 		t.Fatal("qa hardware accepted a device write")
 	}
 }
+func TestQAAllBrandsIncludesReadOnlyHeadset(t *testing.T) {
+	h := readOnlyHardware{allBrands: true}
+	devices, err := h.Discover()
+	if err != nil || len(devices) != devicesPerPage {
+		t.Fatalf("expected one full device page: %v, %v", devices, err)
+	}
+	d := devices[3]
+	if d.Brand != "moondrop" || !deviceOnline(&d) || d.Battery == nil || d.Firmware != "1.5.0" || !d.MicENCSupported || !d.MicGainSupported {
+		t.Fatalf("headset fixture = %+v", d)
+	}
+	if err := h.Apply(d, hub.Parameters{MicENC: true}); err == nil {
+		t.Fatal("QA accepted a headset write")
+	}
+}
+
 func TestQAModeIgnoresExternalLegacyProcessChecks(t *testing.T) {
 	old := qaMode
 	defer func() { qaMode = old }()

@@ -52,9 +52,10 @@ public static class MouseHubQACapture {
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     private static extern int GetClassName(IntPtr window, StringBuilder name, int capacity);
 
-    public static string[] ChildClasses(IntPtr window) {
+    public static string[] ChildClasses(IntPtr window, bool visibleOnly) {
         var classes = new List<string>();
         EnumChildWindows(window, delegate (IntPtr child, IntPtr unused) {
+            if (visibleOnly && !IsWindowVisible(child)) return true;
             var name = new StringBuilder(256);
             if (GetClassName(child, name, name.Capacity) > 0) classes.Add(name.ToString());
             return true;
@@ -132,7 +133,7 @@ function Get-QASnapshot {
         ProcessHandles = $process.HandleCount
         GdiObjects = [MouseHubQACapture]::GetGuiResources($process.Handle, 0)
         UserObjects = [MouseHubQACapture]::GetGuiResources($process.Handle, 1)
-        ChildClasses = @([MouseHubQACapture]::ChildClasses($window))
+        ChildClasses = @([MouseHubQACapture]::ChildClasses($window, $false))
     }
 }
 
@@ -183,12 +184,14 @@ $config = @'
     { "id": "daily", "name": "\u65e5\u5e38\u914d\u7f6e", "settings": {
       "lamzu": { "mode": "office", "poll": 1000, "sleep": 30 },
       "vaxee": { "mode": "standard", "poll": 1000, "trajectory": "stable" },
-      "endgame": { "mode": "standard", "poll": 1000, "lod": 10, "powerSaving": 1, "deepSleep": 2 }
+      "endgame": { "mode": "standard", "poll": 1000, "lod": 10, "powerSaving": 1, "deepSleep": 2 },
+      "moondrop": { "micEnc": false, "micGainEnabled": true, "micGain": 15 }
     } },
     { "id": "game", "name": "\u6e38\u620f\u914d\u7f6e", "settings": {
       "lamzu": { "mode": "20000fps", "poll": 2000, "sleep": 600 },
       "vaxee": { "mode": "competitive", "poll": 1000, "trajectory": "smooth" },
-      "endgame": { "mode": "competitive", "poll": 4000, "lod": 10, "deepSleep": 3 }
+      "endgame": { "mode": "competitive", "poll": 4000, "lod": 10, "deepSleep": 3 },
+      "moondrop": { "micEnc": false, "micGainEnabled": true, "micGain": 15 }
     } }
   ],
   "bindings": [
@@ -236,6 +239,7 @@ try {
     $noPopup = 0
     $lodPopup = 1
     $profilePopup = 2
+    $micGainPopup = 3
     $parametersPage = 2
     $profilesPage = 3
     $pages = @(
@@ -266,12 +270,34 @@ try {
     Send-QAMessage $appQAView $parametersPage $profilePopup -RequireAck
     Send-QAMessage $appQASelect 0 -RequireAck # Daily
 
-    foreach ($fixture in @(@{ Device = 1; Brand = 'lamzu' }, @{ Device = 2; Brand = 'vaxee' })) {
+    $overviewPage = 4
+    foreach ($fixture in @(@{ Device = 1; Brand = 'lamzu' }, @{ Device = 2; Brand = 'vaxee' }, @{ Device = 3; Brand = 'moondrop' })) {
         Send-QAMessage $appQADevice $fixture.Device -RequireAck
-        foreach ($page in @(@{ Index = 0; Name = 'home' }, @{ Index = 1; Name = 'performance' }, @{ Index = $parametersPage; Name = 'parameters' })) {
+        $devicePages = @(@{ Index = 0; Name = 'home' }, @{ Index = 1; Name = 'performance' }, @{ Index = $parametersPage; Name = 'parameters' })
+        if ($fixture.Brand -eq 'moondrop') {
+            $devicePages += @{ Index = $overviewPage; Name = 'overview' }
+        }
+        foreach ($page in $devicePages) {
             Send-QAMessage $appQAView $page.Index $noPopup -RequireAck
             Start-Sleep -Milliseconds 250
+            if ($fixture.Brand -eq 'moondrop' -and $page.Name -eq 'parameters' -and
+                [MouseHubQACapture]::ChildClasses($window, $true) -notcontains 'Edit') {
+                throw 'Expected a visible native EDIT for MOONDROP gain.'
+            }
             Save-QAImage ('{0}-{1}.png' -f $fixture.Brand, $page.Name)
+        }
+        if ($fixture.Brand -eq 'moondrop') {
+            Send-QAMessage $appQAView $parametersPage $micGainPopup -RequireAck
+            # +15 dB opens on the final page. Require an actual scroll toward 0 dB.
+            Send-QAMessage $wmMouseWheel 7864320 -RequireAck # 0x00780000: signed +120 in the high word
+            Start-Sleep -Milliseconds 250
+            Save-QAImage 'moondrop-mic-gain-popup.png'
+            Send-QAMessage $appQAView $parametersPage $profilePopup -RequireAck
+            Start-Sleep -Milliseconds 250
+            if ([MouseHubQACapture]::ChildClasses($window, $true) -contains 'Edit') {
+                throw 'The profile menu did not hide the overlapping MOONDROP gain EDIT.'
+            }
+            Save-QAImage 'moondrop-profile-popup.png'
         }
     }
     Send-QAMessage $appQADevice 0 -RequireAck

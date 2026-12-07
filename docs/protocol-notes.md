@@ -1,6 +1,6 @@
 # 通信协议与设备识别说明
 
-本文档记录 LAMZU 与 VAXEE 的控制接口白名单、鼠标身份识别与参数/轨迹报文规范；Endgame Gear OP1w 4K v2 的独立协议与寄存器偏移见 [OP1w 4K v2 说明](op1w-4k-v2.md)。
+本文档记录 LAMZU、VAXEE 与 MOONDROP 的控制接口、设备身份与参数报文；Endgame Gear OP1w 4K v2 的协议与寄存器偏移见 [OP1w 4K v2 说明](op1w-4k-v2.md)。
 
 ---
 
@@ -54,7 +54,17 @@
 
 ---
 
-## 三、 面板身份状态展示约定
+## 三、 MOONDROP GM01 / GM01 Pro
+
+- **控制集合**：`35D8:012D`（GM01）或 `35D8:0133`（GM01 Pro），Consumer `000C:0001`，输入和输出报告长度均至少 64 字节；不按 `MI` / `COL` 编号选取集合。
+- **报文**：使用 Report ID `0x4B` 的 64 字节 Output / Input Report（不是 Feature Report）；帧头为 `4B [OP] [CMD] [LEN]`，后接负载与零填充。`OP=0x80` 为读取，`OP=0x01` 为参数写入。异步 I/O 超时后取消并等待请求终止，再释放缓冲区与事件句柄。
+- **在线与电量**：每个会话先读 `0x31`，状态为零或读超时则短路。在线后读取 `0x0C` 固件版本、`0x27` 电量；电量有效位为负载 `payload[4] != 0`，百分比在 `payload[5]`，没有充电状态位。
+- **能力与参数**：独立读取 `0x34` 确认双麦 ENC，读取 `0x38`（开关）和 `0x37`（增益值）确认数字增益；读超时标记该功能不支持，不等同于耳机离线。增益为 0–15 dB，写入 `dB × 10`（`0x00`–`0x96`）；读回按整数 dB 四舍五入并限制在上限。写入增益先开关后数值，写后分别读回校验；ENC 同样写后读回。
+- **验证边界**：GM01 `v1.5.0` 经 `--probe` 与 `cmd/readback` 实机只读验证：耳机在线、电量 90%、ENC 关闭、数字增益开启且为 +10 dB。读取上限提高至 15 dB 后，实机仍返回 +10 dB；+15 dB 的报文与写后校验仅在模拟传输上验证。GM01 Pro 未做实机验证。
+
+---
+
+## 四、面板身份状态展示约定
 
 `Device` 维护 `identityStatus`（`current` / `unknown` / `unavailable` / `cached` / `disconnected`）、`mouseModel`、`identityCode` 与 `identitySource`：
 

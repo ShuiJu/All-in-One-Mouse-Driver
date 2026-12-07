@@ -2,7 +2,16 @@ package main
 
 import "unsafe"
 
-var uiPages = [...]struct{ id, hitID, title, icon string }{
+type uiPage struct{ id, hitID, title, icon string }
+
+func (p uiPage) titleForBrand(brand string) string {
+	if p.id == "performance" && brand == "moondrop" {
+		return "麦克风设置"
+	}
+	return p.title
+}
+
+var uiPages = [...]uiPage{
 	{"home", "nav:home", "设备总览", "home"},
 	{"performance", "nav:performance", "性能调校", "perf"},
 	{"parameters", "nav:parameters", "高级参数", "tune"},
@@ -18,6 +27,7 @@ type uiSceneText struct {
 	activeProfile, conflictNotice string
 	deviceTitle                   string
 	uiDeviceSceneText
+	headset                    uiHeadsetSceneText
 	lodTrigger                 string
 	sleepDuration              string
 	programCount               string
@@ -49,9 +59,12 @@ func (u *nativeUI) layout() {
 	} else if len(u.state.Devices) > 0 {
 		i, _, _ := devicePageBounds(len(u.state.Devices), u.devicePage)
 		u.selected, u.brand = u.state.Devices[i].ID, u.state.Devices[i].Brand
-	} else if isDeviceView(u.view) {
-		u.view = "home"
-		u.menuID = ""
+	} else {
+		u.selected, u.brand = "", ""
+		if isDeviceView(u.view) {
+			u.view = "home"
+			u.menuID = ""
+		}
 	}
 	if u.view == "home" {
 		u.selectHomeDevice()
@@ -134,7 +147,7 @@ func (u *nativeUI) paintShell() {
 	u.icon("mouse", 26, 31, 24, uiText)
 	u.label("Mouse Hub", 71, 22, 142, 42, 19, uiBold, uiText, 0)
 	for i, page := range uiPages[:5] {
-		u.navItem(page.id, page.hitID, page.title, page.icon, 96+i*48, 42)
+		u.navItem(page.id, page.hitID, page.titleForBrand(u.brand), page.icon, 96+i*48, 42)
 	}
 
 	const activeID = "nav:active-profile"
@@ -258,7 +271,7 @@ func (u *nativeUI) headerNotice() (string, uint32, uint32) {
 func (u *nativeUI) contextBar() {
 	for _, page := range uiPages {
 		if page.id == u.view {
-			u.label(page.title, 256, 0, 130, 64, 18, uiBold, uiText, 0)
+			u.label(page.titleForBrand(u.brand), 256, 0, 130, 64, 18, uiBold, uiText, 0)
 			break
 		}
 	}

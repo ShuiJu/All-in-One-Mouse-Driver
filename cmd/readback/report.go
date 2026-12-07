@@ -2,10 +2,12 @@ package main
 
 import (
 	"cmp"
+	"errors"
 	"slices"
 	"strings"
 
 	"mousehub/internal/endgame"
+	"mousehub/internal/moondrop"
 )
 
 type report struct {
@@ -20,6 +22,37 @@ type deviceReadback struct {
 	Pages    map[string]string `json:"pages,omitempty"`
 	Settings *endgame.Settings `json:"settings,omitempty"`
 	Error    string            `json:"error,omitempty"`
+	Headset  *headsetReadback  `json:"headset,omitempty"`
+}
+
+type headsetReadback struct {
+	Online   bool   `json:"online"`
+	Firmware string `json:"firmware,omitempty"`
+	Battery  *int   `json:"battery,omitempty"`
+	ENC      *bool  `json:"micEnc,omitempty"`
+	GainOn   *bool  `json:"micGainEnabled,omitempty"`
+	Gain     *int   `json:"micGain,omitempty"` // dB
+}
+
+func moondropReadback(d moondrop.DeviceInfo, s moondrop.Snapshot, err error) deviceReadback {
+	entry := deviceReadback{Brand: "moondrop", Path: d.Path, Model: d.Model()}
+	if err != nil && !errors.Is(err, moondrop.ErrHeadsetOffline) {
+		entry.Error = err.Error()
+	}
+	if !s.Online && entry.Error != "" {
+		return entry // Link status is unknown, not explicitly offline.
+	}
+	entry.Headset = &headsetReadback{Online: s.Online}
+	if s.Online {
+		entry.Headset.Firmware, entry.Headset.Battery = s.Firmware, s.Battery
+		if s.ENCSupported {
+			entry.Headset.ENC = &s.MicENC
+		}
+		if s.GainSupported {
+			entry.Headset.GainOn, entry.Headset.Gain = &s.MicGainEnabled, &s.MicGain
+		}
+	}
+	return entry
 }
 
 func (r *report) addDiscoveryError(brand string, err error) {

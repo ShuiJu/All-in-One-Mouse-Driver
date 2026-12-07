@@ -14,17 +14,17 @@ import (
 	"syscall"
 )
 
-const appVersion = "V0.2.2"
+const appVersion = "V0.2.3"
 
 func main() {
 	runtime.LockOSThread()
-	probe := flag.Bool("probe", false, "Read device identities without applying settings")
+	probe := flag.Bool("probe", false, "Read device identities and headset status/settings without applying settings")
 	version := flag.Bool("version", false, "Print the Mouse Hub version and exit")
 	dataArg := flag.String("data", "", "Portable data directory")
 	hidden := flag.Bool("hidden", false, "Start in the system tray")
 	dialogFile := flag.String("file-dialog", "", "Internal native file-picker request")
 	qa := flag.Bool("qa", false, "Isolated UI verification without device writes")
-	qaAllBrands := flag.Bool("qa-all-brands", false, "Include all three simulated brands in isolated UI verification")
+	qaAllBrands := flag.Bool("qa-all-brands", false, "Include all four simulated brands in isolated UI verification")
 	flag.Parse()
 	if *version {
 		fmt.Fprintln(commandOutput(), appVersion)
@@ -53,9 +53,11 @@ func main() {
 		fmt.Fprintln(commandOutput(), string(b))
 		return
 	}
-	if !singleInstance() {
+	instance := singleInstance()
+	if instance == 0 {
 		return
 	}
+	defer syscall.CloseHandle(instance)
 	if err := os.MkdirAll(data, 0700); err != nil {
 		message(err.Error())
 		return

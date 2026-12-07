@@ -561,7 +561,7 @@ var (
 type uiMouseTrack struct {
 	size, flags uint32
 	window      uintptr
-	hoverTime   uint32
+	_           uint32 // TRACKMOUSEEVENT.dwHoverTime; unused for TME_LEAVE.
 }
 
 func (u *nativeUI) mouseMove(p point) {
@@ -774,6 +774,10 @@ func (u *nativeUI) syncEdits() {
 		}
 		s := u.editSpecs[i]
 		if !s.enabled {
+			// An online capability probe can retire an offline headset input.
+			if s.key == "micGain" && e.key == s.key && e.context == u.editContext(e.key) && e.text != e.model {
+				u.parkEdit(e)
+			}
 			u.showEdit(e, false)
 			continue
 		}
@@ -893,6 +897,9 @@ func (u *nativeUI) editCommand(hwnd, code uintptr) bool {
 					u.syncDirty()
 					if wasDirty != u.dirty || e.key == "sleep" {
 						u.layout()
+					} else if e.key == "micGain" {
+						u.updateHeadsetGainPreview()
+						u.repaint()
 					} else {
 						u.repaint()
 					}

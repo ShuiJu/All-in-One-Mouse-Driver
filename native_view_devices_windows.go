@@ -8,6 +8,7 @@ import (
 )
 
 type uiDeviceSceneText struct {
+	homePrimary                   string
 	homeSubtitle                  string
 	batteryPercent, batteryCharge string
 	deviceCount, devicePages      string
@@ -28,6 +29,8 @@ func deviceBrandVisual(brand string) (string, uint32) {
 		return "VAXEE", 0x6366f1
 	case "endgame":
 		return "ENDGAME GEAR", 0x2dd4bf
+	case "moondrop":
+		return "MOONDROP", 0xf43f5e
 	default:
 		return "MOUSE HUB", uiAccent
 	}
@@ -106,6 +109,12 @@ func (u *nativeUI) deviceVisual(d *hub.Device, x, y, w, h int) {
 		return
 	}
 
+	if brand == "moondrop" {
+		size := min(w, h) * 2 / 3
+		u.icon("headset", x+(w-size)/2, y+(h-size)/2, size, color)
+		return
+	}
+
 	// Generic silhouette, deliberately not associated with any cached model.
 	mh := h * 2 / 3
 	mw := mh * 53 / 100
@@ -132,8 +141,18 @@ func (u *nativeUI) selectHomeDevice() {
 
 func (u *nativeUI) homeSummary(d *hub.Device) [3]string {
 	summary := [3]string{"—", "—", "移动同步 —"}
+	headset := d != nil && d.Brand == "moondrop"
+	if headset {
+		summary = [3]string{"双麦降噪 —", "数字增益 —", "待机离线"}
+	}
 	if !deviceOnline(d) {
 		return summary
+	}
+	if headset {
+		summary[2] = "2.4G 无线"
+		if d.Firmware != "" {
+			summary[2] = "固件 v" + d.Firmware
+		}
 	}
 	p := d.Applied
 	c := u.state.Config
@@ -145,6 +164,16 @@ func (u *nativeUI) homeSummary(d *hub.Device) [3]string {
 		p = &configured
 	}
 	if p == nil {
+		return summary
+	}
+	if headset {
+		summary[0], summary[1] = "原声拾音", "数字增益 关"
+		if p.MicENC {
+			summary[0] = "双麦降噪 开"
+		}
+		if p.MicGainEnabled {
+			summary[1] = fmt.Sprintf("数字增益 +%d dB", p.MicGain)
+		}
 		return summary
 	}
 	summary[0] = deviceModeText(d.Brand, p.Mode)
@@ -162,6 +191,8 @@ func homeDeviceSubtitle(d *hub.Device, title, activeProfile string) string {
 	switch {
 	case d == nil:
 		return "请接入受支持的无线接收器或有线鼠标"
+	case !deviceOnline(d) && d.Brand == "moondrop":
+		return "接收器在线 · 开启耳机电源后自动同步"
 	case !deviceOnline(d):
 		return "接收器在线 · 唤醒鼠标后自动同步配置"
 	}
@@ -214,6 +245,10 @@ func (u *nativeUI) viewHome() {
 	}
 	if u.building {
 		u.text.deviceTitle = "连接鼠标"
+		u.text.homePrimary = "进入性能调校"
+		if brand == "moondrop" {
+			u.text.homePrimary = "麦克风设置"
+		}
 		if d != nil {
 			u.text.deviceTitle = u.displayName(*d)
 		}
@@ -244,7 +279,7 @@ func (u *nativeUI) viewHome() {
 		summaryColor = uiAccentHover
 	}
 	u.homeSummaryChips(294, 383, summaryColor)
-	u.button("home.performance", "进入性能调校", "arrow-up-right", 294, 452, 170, 44, uiPrimary, d != nil)
+	u.button("home.performance", u.text.homePrimary, "arrow-up-right", 294, 452, 170, 44, uiPrimary, d != nil)
 	u.button("home.advanced", "高级参数", "", 476, 452, 140, 44, uiNormal, d != nil)
 	if u.building && d != nil {
 		openPerf := func() { u.navigate("performance") }
@@ -296,7 +331,11 @@ func (u *nativeUI) viewHome() {
 		u.round(x, 650, 238, 108, 12, fill, border)
 		_, color := deviceBrandVisual(brand)
 		u.round(x+10, 662, 30, 34, 8, uiSub, 0)
-		u.icon("mouse", x+16, 670, 18, color)
+		icon := "mouse"
+		if brand == "moondrop" {
+			icon = "headset"
+		}
+		u.icon(icon, x+16, 670, 18, color)
 		nameY := 659
 		if text.subtitle == "" {
 			nameY = 667
@@ -333,8 +372,11 @@ func (u *nativeUI) batteryCard(d *hub.Device, x, y int) {
 			if d.Battery != nil {
 				u.text.batteryPercent = fmt.Sprintf("%d%%", *d.Battery)
 				u.text.batteryCharge = "未充电"
+				if d.Brand == "moondrop" {
+					u.text.batteryCharge = "2.4G 无线"
+				}
 			}
-			if d.Charging {
+			if d.Brand != "moondrop" && d.Charging {
 				u.text.batteryCharge = "充电中"
 			}
 		}
@@ -377,8 +419,18 @@ func (u *nativeUI) viewOverview() {
 				status = d.Status
 			}
 		}
+		model := mouseIdentityText(d)
+		if brand == "moondrop" {
+			model = d.MouseModel
+			if model == "" {
+				model = d.Name
+			}
+			if d.Firmware != "" {
+				model += " · 固件 v" + d.Firmware
+			}
+		}
 		u.text.overviewDetails = [4]uiDeviceDetail{
-			{"硬件型号", mouseIdentityText(d)},
+			{"硬件型号", model},
 			{"硬件标识", id},
 			{"生效配置", u.text.activeProfile},
 			{"运行状态", status},

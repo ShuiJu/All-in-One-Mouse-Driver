@@ -3,6 +3,7 @@
 package lamzu
 
 import (
+	"errors"
 	"fmt"
 	"log"
 	"mousehub/internal/platform"
@@ -271,7 +272,9 @@ func EnumerateLamzuDevices() ([]LamzuDeviceInfo, error) {
 	defer procSetupDiDestroyDeviceInfoList_HID.Call(hDevInfo)
 
 	var out []LamzuDeviceInfo
-	for idx := 0; ; idx++ {
+	var detailFailure error
+	const maxInterfaces, maxDetailSize = 4096, 65536
+	for idx := 0; idx < maxInterfaces; idx++ {
 		var ifData SP_DEVICE_INTERFACE_DATA
 		ifData.CbSize = uint32(unsafe.Sizeof(ifData))
 
@@ -283,20 +286,23 @@ func EnumerateLamzuDevices() ([]LamzuDeviceInfo, error) {
 		)
 		if r1 == 0 {
 			if eEnum == ERROR_NO_MORE_ITEMS {
-				break
+				return out, detailFailure
 			}
-			return nil, fmt.Errorf("SetupDiEnumDeviceInterfaces failed at index %d: %w", idx, eEnum)
+			return out, errors.Join(detailFailure, fmt.Errorf("SetupDiEnumDeviceInterfaces failed at index %d: %w", idx, eEnum))
 		}
 
 		var required uint32
-		procSetupDiGetDeviceInterfaceDetailW_HID.Call(
+		rSize, _, sizeErr := procSetupDiGetDeviceInterfaceDetailW_HID.Call(
 			hDevInfo,
 			uintptr(unsafe.Pointer(&ifData)),
 			0, 0,
 			uintptr(unsafe.Pointer(&required)),
 			0,
 		)
-		if required < detailDevicePathOffset+2 {
+		if rSize != 0 || sizeErr != syscall.ERROR_INSUFFICIENT_BUFFER || required < detailDevicePathOffset+2 || required > maxDetailSize {
+			if detailFailure == nil {
+				detailFailure = fmt.Errorf("SetupDiGetDeviceInterfaceDetailW size at index %d (%d bytes): %w", idx, required, sizeErr)
+			}
 			continue
 		}
 
@@ -305,7 +311,7 @@ func EnumerateLamzuDevices() ([]LamzuDeviceInfo, error) {
 		devInfo := platform.SetupDeviceInfo{}
 		devInfo.Size = uint32(unsafe.Sizeof(devInfo))
 
-		r2, _, _ := procSetupDiGetDeviceInterfaceDetailW_HID.Call(
+		r2, _, detailErr := procSetupDiGetDeviceInterfaceDetailW_HID.Call(
 			hDevInfo,
 			uintptr(unsafe.Pointer(&ifData)),
 			uintptr(unsafe.Pointer(&buf[0])),
@@ -314,6 +320,9 @@ func EnumerateLamzuDevices() ([]LamzuDeviceInfo, error) {
 			uintptr(unsafe.Pointer(&devInfo)),
 		)
 		if r2 == 0 {
+			if detailFailure == nil {
+				detailFailure = fmt.Errorf("SetupDiGetDeviceInterfaceDetailW at index %d: %w", idx, detailErr)
+			}
 			continue
 		}
 
@@ -333,7 +342,7 @@ func EnumerateLamzuDevices() ([]LamzuDeviceInfo, error) {
 			out = append(out, info)
 		}
 	}
-	return out, nil
+	return out, errors.Join(detailFailure, fmt.Errorf("HID interface limit reached (%d)", maxInterfaces))
 }
 
 func isKnownLamzuProduct(vid, pid uint16) bool {

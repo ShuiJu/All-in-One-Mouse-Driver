@@ -6,17 +6,24 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"mousehub/internal/moondrop"
 )
 
+const maxMoondropMicGain = moondrop.MaxMicGain
+
 type Parameters struct {
-	Mode        string `json:"mode"`
-	Poll        int    `json:"poll"`
-	MotionSync  bool   `json:"motionSync"`
-	Sleep       int    `json:"sleep"`
-	Trajectory  string `json:"trajectory"`
-	LOD         int    `json:"lod,omitempty"`
-	PowerSaving int    `json:"powerSaving,omitempty"`
-	DeepSleep   int    `json:"deepSleep,omitempty"`
+	Mode           string `json:"mode"`
+	Poll           int    `json:"poll"`
+	MotionSync     bool   `json:"motionSync"`
+	Sleep          int    `json:"sleep"`
+	Trajectory     string `json:"trajectory"`
+	LOD            int    `json:"lod,omitempty"`
+	PowerSaving    int    `json:"powerSaving,omitempty"`
+	DeepSleep      int    `json:"deepSleep,omitempty"`
+	MicENC         bool   `json:"micEnc,omitempty"`
+	MicGainEnabled bool   `json:"micGainEnabled,omitempty"`
+	MicGain        int    `json:"micGain,omitempty"` // dB
 }
 type Profile struct {
 	ID       string                 `json:"id"`
@@ -40,8 +47,8 @@ type Config struct {
 
 func DefaultConfig() Config {
 	return Config{Version: 2, Active: "daily", AutoEnabled: true, IntervalMS: 1000, Bindings: []Binding{}, Profiles: []Profile{
-		{ID: "daily", Name: "日常配置", Settings: map[string]*Parameters{"lamzu": {Mode: "office", Poll: 1000, Sleep: 30}, "vaxee": {Mode: "standard", Poll: 1000, Trajectory: "stable"}, "endgame": defaultEndgameParameters("daily")}},
-		{ID: "game", Name: "游戏配置", Settings: map[string]*Parameters{"lamzu": {Mode: "20000fps", Poll: 2000, Sleep: 600}, "vaxee": {Mode: "competitive", Poll: 1000, Trajectory: "smooth"}, "endgame": defaultEndgameParameters("game")}},
+		{ID: "daily", Name: "日常配置", Settings: map[string]*Parameters{"lamzu": {Mode: "office", Poll: 1000, Sleep: 30}, "vaxee": {Mode: "standard", Poll: 1000, Trajectory: "stable"}, "endgame": defaultEndgameParameters("daily"), "moondrop": defaultMoondropParameters()}},
+		{ID: "game", Name: "游戏配置", Settings: map[string]*Parameters{"lamzu": {Mode: "20000fps", Poll: 2000, Sleep: 600}, "vaxee": {Mode: "competitive", Poll: 1000, Trajectory: "smooth"}, "endgame": defaultEndgameParameters("game"), "moondrop": defaultMoondropParameters()}},
 	}}
 }
 
@@ -65,6 +72,24 @@ func ensureEndgameParameters(c *Config) {
 		}
 	}
 }
+
+func defaultMoondropParameters() *Parameters {
+	return &Parameters{MicGainEnabled: true, MicGain: maxMoondropMicGain}
+}
+
+// Fill missing headset settings without changing explicitly saved settings.
+func ensureMoondropParameters(c *Config) {
+	for i := range c.Profiles {
+		p := &c.Profiles[i]
+		if p.Settings == nil {
+			p.Settings = map[string]*Parameters{}
+		}
+		if p.Settings["moondrop"] == nil {
+			p.Settings["moondrop"] = defaultMoondropParameters()
+		}
+	}
+}
+
 func NormalizeProcess(s string) string {
 	s = strings.ReplaceAll(strings.TrimSpace(s), `\`, "/")
 	return strings.ToLower(s[strings.LastIndex(s, "/")+1:])
@@ -82,10 +107,16 @@ func (p Profile) ForDevice(d Device) Parameters {
 	if v := p.Settings[d.Brand]; v != nil {
 		return *v
 	}
+	if d.Brand == "moondrop" {
+		return *defaultMoondropParameters()
+	}
 	return Parameters{}
 }
 func (p *Profile) EditDevice(d Device) *Parameters {
 	key := DeviceScope(d)
+	if p.Settings == nil {
+		p.Settings = make(map[string]*Parameters)
+	}
 	if p.Settings[key] == nil {
 		v := p.ForDevice(d)
 		p.Settings[key] = &v
@@ -178,7 +209,7 @@ func (c *Config) BindScoped(process, brand, id string) error {
 }
 
 func validBindingBrand(brand string) bool {
-	return brand == "" || brand == "lamzu" || brand == "vaxee" || brand == "endgame"
+	return brand == "" || brand == "lamzu" || brand == "vaxee" || brand == "endgame" || brand == "moondrop"
 }
 
 func (c *Config) RemoveProfile(id string) error {
@@ -253,6 +284,10 @@ func validateParams(brand string, p Parameters) error {
 		if p.Poll != 1000 && p.PowerSaving > 0 {
 			return fmt.Errorf("Endgame 省电仅支持 1000 Hz")
 		}
+	} else if brand == "moondrop" {
+		if p.MicGain < 0 || p.MicGain > maxMoondropMicGain {
+			return fmt.Errorf("MOONDROP 麦克风增益须为 0–%d dB", maxMoondropMicGain)
+		}
 	} else {
 		return fmt.Errorf("未知设备品牌 %q", brand)
 	}
@@ -261,6 +296,9 @@ func validateParams(brand string, p Parameters) error {
 
 // sameParameters compares only settings the selected device family can apply.
 func sameParameters(brand string, a, b Parameters) bool {
+	if brand == "moondrop" {
+		return a.MicENC == b.MicENC && a.MicGainEnabled == b.MicGainEnabled && a.MicGain == b.MicGain
+	}
 	if a.Mode != b.Mode || a.Poll != b.Poll || a.MotionSync != b.MotionSync {
 		return false
 	}
@@ -292,6 +330,7 @@ func (c *Config) Validate() error {
 		return fmt.Errorf("不支持的配置版本")
 	}
 	ensureEndgameParameters(c)
+	ensureMoondropParameters(c)
 	if c.IntervalMS < 250 || c.IntervalMS > 10000 {
 		return fmt.Errorf("无效检测间隔")
 	}
@@ -306,12 +345,12 @@ func (c *Config) Validate() error {
 			return fmt.Errorf("配置名称或编号无效/重复")
 		}
 		seen[p.ID] = true
-		if p.Settings["lamzu"] == nil || p.Settings["vaxee"] == nil || p.Settings["endgame"] == nil {
+		if p.Settings["lamzu"] == nil || p.Settings["vaxee"] == nil || p.Settings["endgame"] == nil || p.Settings["moondrop"] == nil {
 			return fmt.Errorf("配置缺少设备参数")
 		}
 		for key, v := range p.Settings {
 			brand := strings.SplitN(key, ":", 2)[0]
-			if (brand != "lamzu" && brand != "vaxee" && brand != "endgame") || v == nil {
+			if brand == "" || !validBindingBrand(brand) || v == nil {
 				return fmt.Errorf("未知设备参数")
 			}
 			if err := validateParams(brand, *v); err != nil {

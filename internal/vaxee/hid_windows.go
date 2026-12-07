@@ -3,6 +3,7 @@
 package vaxee
 
 import (
+	"errors"
 	"fmt"
 	"mousehub/internal/platform"
 	"regexp"
@@ -501,7 +502,9 @@ func EnumerateVaxeeDevices() ([]VaxeeDeviceInfo, error) {
 	defer procSetupDiDestroyDeviceInfoList_HID.Call(hDevInfo)
 
 	var out []VaxeeDeviceInfo
-	for idx := 0; ; idx++ {
+	var detailFailure error
+	const maxInterfaces, maxDetailSize = 4096, 65536
+	for idx := 0; idx < maxInterfaces; idx++ {
 		var ifData SP_DEVICE_INTERFACE_DATA
 		ifData.CbSize = uint32(unsafe.Sizeof(ifData))
 		var devInfoData platform.SetupDeviceInfo
@@ -515,28 +518,31 @@ func EnumerateVaxeeDevices() ([]VaxeeDeviceInfo, error) {
 		)
 		if r1 == 0 {
 			if eEnum == ERROR_NO_MORE_ITEMS {
-				break
+				return out, detailFailure
 			}
-			return nil, fmt.Errorf("SetupDiEnumDeviceInterfaces failed at index %d: %w", idx, eEnum)
+			return out, errors.Join(detailFailure, fmt.Errorf("SetupDiEnumDeviceInterfaces failed at index %d: %w", idx, eEnum))
 		}
 
 		// query required size
 		var required uint32
-		procSetupDiGetDeviceInterfaceDetailW_HID.Call(
+		rSize, _, sizeErr := procSetupDiGetDeviceInterfaceDetailW_HID.Call(
 			hDevInfo,
 			uintptr(unsafe.Pointer(&ifData)),
 			0, 0,
 			uintptr(unsafe.Pointer(&required)),
 			0,
 		)
-		if required < detailDevicePathOffset+2 {
+		if rSize != 0 || sizeErr != syscall.ERROR_INSUFFICIENT_BUFFER || required < detailDevicePathOffset+2 || required > maxDetailSize {
+			if detailFailure == nil {
+				detailFailure = fmt.Errorf("SetupDiGetDeviceInterfaceDetailW size at index %d (%d bytes): %w", idx, required, sizeErr)
+			}
 			continue
 		}
 
 		buf := make([]byte, required)
 		*(*uint32)(unsafe.Pointer(&buf[0])) = detailCbSizeW()
 
-		r2, _, _ := procSetupDiGetDeviceInterfaceDetailW_HID.Call(
+		r2, _, detailErr := procSetupDiGetDeviceInterfaceDetailW_HID.Call(
 			hDevInfo,
 			uintptr(unsafe.Pointer(&ifData)),
 			uintptr(unsafe.Pointer(&buf[0])),
@@ -545,6 +551,9 @@ func EnumerateVaxeeDevices() ([]VaxeeDeviceInfo, error) {
 			uintptr(unsafe.Pointer(&devInfoData)),
 		)
 		if r2 == 0 {
+			if detailFailure == nil {
+				detailFailure = fmt.Errorf("SetupDiGetDeviceInterfaceDetailW at index %d: %w", idx, detailErr)
+			}
 			continue
 		}
 
@@ -562,7 +571,7 @@ func EnumerateVaxeeDevices() ([]VaxeeDeviceInfo, error) {
 		}
 		out = append(out, info)
 	}
-	return out, nil
+	return out, errors.Join(detailFailure, fmt.Errorf("HID interface limit reached (%d)", maxInterfaces))
 }
 
 // Tracking protocol verified against the official v3.6 API and both real mice.

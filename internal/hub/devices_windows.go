@@ -4,11 +4,13 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
-	"mousehub/internal/endgame"
-	"mousehub/internal/lamzu"
-	"mousehub/internal/vaxee"
 	"sort"
 	"strings"
+
+	"mousehub/internal/endgame"
+	"mousehub/internal/lamzu"
+	"mousehub/internal/moondrop"
+	"mousehub/internal/vaxee"
 )
 
 type Device struct {
@@ -27,10 +29,18 @@ type Device struct {
 	IdentitySource      string      `json:"identitySource"`
 	TrajectorySupported bool        `json:"trajectorySupported"`
 	GlassMode           bool        `json:"glassMode,omitempty"`
+	Firmware            string      `json:"firmware,omitempty"`
+	MicENCSupported     bool        `json:"micEncSupported"`
+	MicGainSupported    bool        `json:"micGainSupported"`
 	path                string
-	l                   lamzu.LamzuDeviceInfo
-	v                   vaxee.VaxeeDeviceInfo
-	e                   endgame.DeviceInfo
+	hid                 deviceHandles
+}
+
+type deviceHandles struct {
+	l lamzu.LamzuDeviceInfo
+	v vaxee.VaxeeDeviceInfo
+	e endgame.DeviceInfo
+	m moondrop.DeviceInfo
 }
 type Hardware interface {
 	Discover() ([]Device, error)
@@ -56,7 +66,7 @@ func (WindowsHardware) Discover() ([]Device, error) {
 			continue
 		}
 		seen[p] = true
-		device := readDeviceIdentity(Device{Brand: "lamzu", path: d.Path, l: d}, false)
+		device := readDeviceIdentity(Device{Brand: "lamzu", path: d.Path, hid: deviceHandles{l: d}}, false)
 		out = append(out, device)
 	}
 	vs, err := vaxee.EnumerateVaxeeDevices()
@@ -69,7 +79,7 @@ func (WindowsHardware) Discover() ([]Device, error) {
 			errs = append(errs, e.Error())
 		}
 		for _, d := range controls {
-			device := readDeviceIdentity(Device{Brand: "vaxee", path: d.Path, v: d}, false)
+			device := readDeviceIdentity(Device{Brand: "vaxee", path: d.Path, hid: deviceHandles{v: d}}, false)
 			out = append(out, device)
 		}
 	}
@@ -78,7 +88,15 @@ func (WindowsHardware) Discover() ([]Device, error) {
 		errs = append(errs, err.Error())
 	}
 	for _, d := range es {
-		device := readDeviceIdentity(Device{Brand: "endgame", path: d.Path, e: d}, false)
+		device := readDeviceIdentity(Device{Brand: "endgame", path: d.Path, hid: deviceHandles{e: d}}, false)
+		out = append(out, device)
+	}
+	ms, err := moondrop.Enumerate()
+	if err != nil {
+		errs = append(errs, err.Error())
+	}
+	for _, d := range ms {
+		device := readDeviceIdentity(Device{Brand: "moondrop", path: d.Path, hid: deviceHandles{m: d}}, false)
 		out = append(out, device)
 	}
 	assignDeviceIDs(out)
@@ -89,8 +107,8 @@ func (WindowsHardware) Discover() ([]Device, error) {
 	return out, nil
 }
 
-// RefreshIdentity reuses the already-selected HID control interface; it does
-// not enumerate receivers or trust their USB PID as the mouse's identity.
+// RefreshIdentity reuses the already-selected HID control interface without
+// enumerating receivers. A MOONDROP receiver PID identifies the model, not its link state.
 func (WindowsHardware) RefreshIdentity(d Device) Device {
 	return readDeviceIdentity(d, true)
 }
@@ -103,7 +121,7 @@ func readDeviceIdentity(d Device, onActivity bool) Device {
 	switch d.Brand {
 	case "lamzu":
 		d.Name = "LAMZU 8K Receiver"
-		id, err := lamzu.ReadIdentity(d.l)
+		id, err := lamzu.ReadIdentity(d.hid.l)
 		if errors.Is(err, lamzu.ErrNoMouse) {
 			d.IdentityStatus = IdentityDisconnected
 			d.IdentitySource = "接收器明确回复无鼠标连接"
@@ -113,13 +131,13 @@ func readDeviceIdentity(d Device, onActivity bool) Device {
 			setMouseIdentity(&d, id.MousePID, id.Model, "鼠标固件版本回复中的 PID")
 		}
 		if err == nil || onActivity {
-			_, err := lamzu.ReadTrajectory(d.l)
+			_, err := lamzu.ReadTrajectory(d.hid.l)
 			d.TrajectorySupported = err == nil
 		}
 	case "vaxee":
 		d.Name = "VAXEE 接收器"
 		d.TrajectorySupported = true
-		if id, err := vaxee.ReadIdentity(d.v); err == nil {
+		if id, err := vaxee.ReadIdentity(d.hid.v); err == nil {
 			setMouseIdentity(&d, id.MousePID, id.Model, "接收器鼠标 PID 查询")
 			d.Name = id.Model
 			if d.Name == "" {
@@ -129,10 +147,12 @@ func readDeviceIdentity(d Device, onActivity bool) Device {
 	case "endgame":
 		d.Name = "OP1w 4K v2"
 		d.IdentitySource = "未收到有效 OP1w 4K v2 设置读回"
-		if settings, err := endgame.ReadSettings(d.e); err == nil {
+		if settings, err := endgame.ReadSettings(d.hid.e); err == nil {
 			setMouseIdentity(&d, endgame.WiredPID, d.Name, "鼠标设备信息回复中的 PID")
 			d.GlassMode = settings.GlassMode
 		}
+	case "moondrop":
+		return observeMoondrop(d, moondrop.Inspect)
 	}
 	return d
 }
@@ -151,11 +171,16 @@ func assignDeviceIDs(ds []Device) {
 	counts := make(map[string]int, len(ds))
 	for i, d := range ds {
 		key := "path:" + recoveryPathKey(d.path)
-		container := d.v.ContainerID
-		if d.Brand == "lamzu" {
-			container = d.l.ContainerID
-		} else if d.Brand == "endgame" {
-			container = d.e.ContainerID
+		var container string
+		switch d.Brand {
+		case "lamzu":
+			container = d.hid.l.ContainerID
+		case "vaxee":
+			container = d.hid.v.ContainerID
+		case "endgame":
+			container = d.hid.e.ContainerID
+		case "moondrop":
+			container = d.hid.m.ContainerID
 		}
 		if container := strings.ToLower(strings.TrimSpace(container)); container != "" {
 			key = "container:" + container
@@ -202,7 +227,10 @@ func (WindowsHardware) Apply(d Device, p Parameters) error {
 		return verifyApplied(d, p)
 	}
 	if d.Brand == "endgame" {
-		return endgame.ApplySettings(d.e, endgameSettings(p))
+		return endgame.ApplySettings(d.hid.e, endgameSettings(p))
+	}
+	if d.Brand == "moondrop" {
+		return moondrop.ApplySettings(d.hid.m, moondrop.Settings{MicENC: p.MicENC, MicGainEnabled: p.MicGainEnabled, MicGain: p.MicGain})
 	}
 	m := vaxee.PerfStandardMSOff
 	if p.Mode == "competitive" {
@@ -215,7 +243,7 @@ func (WindowsHardware) Apply(d Device, p Parameters) error {
 	if p.Trajectory == "smooth" {
 		t = vaxee.TrajSmoothSensitive
 	}
-	_, err := vaxee.ApplyVaxeeProfileToAll([]vaxee.VaxeeDeviceInfo{d.v}, m, vaxee.PollingRate(p.Poll), t)
+	_, err := vaxee.ApplyVaxeeProfileToAll([]vaxee.VaxeeDeviceInfo{d.hid.v}, m, vaxee.PollingRate(p.Poll), t)
 	if err != nil {
 		return err
 	}
@@ -225,16 +253,45 @@ func (WindowsHardware) Battery(d Device) (*int, bool) {
 	var p int
 	var ch, ok bool
 	if d.Brand == "lamzu" {
-		p, ch, ok = lamzu.ReadBattery(d.l)
+		p, ch, ok = lamzu.ReadBattery(d.hid.l)
 	} else if d.Brand == "endgame" {
-		p, ch, ok = endgame.ReadBattery(d.e)
+		p, ch, ok = endgame.ReadBattery(d.hid.e)
+	} else if d.Brand == "moondrop" {
+		battery, _ := moondrop.ReadBattery(d.hid.m)
+		return battery, false
 	} else {
-		p, ch, ok = vaxee.ReadBatteryVAXEE(d.v)
+		p, ch, ok = vaxee.ReadBatteryVAXEE(d.hid.v)
 	}
 	if !ok {
 		return nil, false
 	}
 	return &p, ch
+}
+
+func observeMoondrop(d Device, inspect func(moondrop.DeviceInfo) (moondrop.Snapshot, error)) Device {
+	d.Name = d.hid.m.Model()
+	d.IdentityStatus = IdentityUnavailable
+	d.IdentitySource = "未收到耳机在线回复"
+	d.Status = "离线"
+	d.Battery, d.Charging, d.Applied = nil, false, nil
+	d.Firmware, d.MicENCSupported, d.MicGainSupported = "", false, false
+	s, err := inspect(d.hid.m)
+	if !s.Online {
+		return d
+	}
+	setMouseIdentity(&d, d.hid.m.PID, d.Name, "接收器在线状态回复")
+	d.Status = "在线"
+	d.Firmware, d.Battery = s.Firmware, s.Battery
+	d.MicENCSupported, d.MicGainSupported = s.ENCSupported, s.GainSupported
+	if err == nil {
+		p := moondropParameters(s.Settings)
+		d.Applied = &p
+	}
+	return d
+}
+
+func moondropParameters(s moondrop.Settings) Parameters {
+	return Parameters{MicENC: s.MicENC, MicGainEnabled: s.MicGainEnabled, MicGain: s.MicGain}
 }
 
 func endgameSettings(p Parameters) endgame.Settings {

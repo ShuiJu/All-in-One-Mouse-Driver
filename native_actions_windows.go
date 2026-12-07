@@ -115,6 +115,8 @@ func brandDisplayName(brand string) string {
 		return "VAXEE"
 	case "endgame":
 		return "Endgame Gear"
+	case "moondrop":
+		return "MOONDROP"
 	default:
 		return brand
 	}
