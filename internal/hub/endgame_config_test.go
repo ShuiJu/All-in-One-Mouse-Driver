@@ -178,7 +178,7 @@ func TestEndgameMouseActivityRecoversCachedDevice(t *testing.T) {
 		t.Fatalf("sleeping device wrote or was not queued for recovery: writes=%v recovery=%v", hw.writes, e.NeedsRecovery())
 	}
 	before := e.Counters()
-	if !e.NotifyMouseActivity(path) {
+	if !e.NotifyMouseActivity(path, "") {
 		t.Fatal("matching Endgame activity was not accepted")
 	}
 	e.step(false)
@@ -222,7 +222,7 @@ func TestEndgameStatusRefreshFailureQueuesActivityRecovery(t *testing.T) {
 	}
 	hw.readErr = nil
 	before := e.Counters()
-	if !e.NotifyMouseActivity(path) {
+	if !e.NotifyMouseActivity(path, "") {
 		t.Fatal("activity did not target Endgame refresh recovery")
 	}
 	e.step(false)

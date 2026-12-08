@@ -1,12 +1,17 @@
 [CmdletBinding()]
 param(
     [ValidateRange(1, 60)]
-    [int]$SampleSeconds = 5
+    [int]$SampleSeconds = 5,
+    [string]$ExePath
 )
 
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
-$exe = Join-Path $root 'build\MouseHub.exe'
+$exe = if ($ExePath) {
+    $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($ExePath)
+} else {
+    Join-Path $root 'build\MouseHub.exe'
+}
 $qaDir = Join-Path $root 'build\qa-phase3'
 if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) {
     throw "Build MouseHub first: $exe"

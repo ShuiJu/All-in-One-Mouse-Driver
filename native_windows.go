@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"log"
 	"mousehub/internal/hub"
+	"mousehub/internal/platform"
 	"sync"
 	"syscall"
 	"unicode/utf16"
@@ -301,8 +302,10 @@ func nativeWndProc(hwnd, msg, wp, lp uintptr) uintptr {
 			u.cancelDrag()
 		}
 	case wmInput:
-		if u.recoveryInput && !u.recoveryInputNotified {
-			u.recoveryInputNotified = u.engine.NotifyMouseActivity(rawInputDevicePath(lp))
+		if u.recoveryInput && !u.recoveryInputNotified && u.engine.NeedsRecovery() {
+			if path := rawInputDevicePath(lp); path != "" {
+				u.recoveryInputNotified = u.engine.NotifyMouseActivity(path, platform.InterfaceContainerID(path))
+			}
 		}
 		// Foreground WM_INPUT needs DefWindowProc to release OS resources.
 		if uint8(wp) != 0 {
@@ -405,7 +408,8 @@ func nativeWndProc(hwnd, msg, wp, lp uintptr) uintptr {
 			return 0
 		}
 		if wp == dbtRemoveComplete {
-			u.engine.DeviceRemoved(deviceNotificationPath(lp))
+			path := deviceNotificationPath(lp)
+			u.engine.DeviceRemoved(path, platform.InterfaceContainerID(path))
 		}
 		if wp == dbtDeviceArrival {
 			u.engine.DevicesChanged()

@@ -37,6 +37,22 @@ func request(cmd byte) []byte {
 	return b
 }
 
+type protocol struct {
+	transport featureTransport
+	wireless  bool
+	pause     func(time.Duration)
+}
+
+func deviceProtocol(d DeviceInfo, t featureTransport, pause func(time.Duration)) protocol {
+	return protocol{transport: t, wireless: d.PID == ReceiverPID, pause: pause}
+}
+
+type commandStatusError struct{ command, status byte }
+
+func (e commandStatusError) Error() string {
+	return fmt.Sprintf("OP1w 4K v2 命令 %02x 失败，状态 %02x", e.command, e.status)
+}
+
 // The official program reads status 3 as busy and retries GetFeature without
 // repeating the command. Never accept a failed/busy response as current data.
 func exchange(t featureTransport, command []byte, id byte, length int, delay time.Duration, pause func(time.Duration)) ([]byte, error) {
@@ -44,7 +60,7 @@ func exchange(t featureTransport, command []byte, id byte, length int, delay tim
 		return nil, err
 	}
 	pause(delay)
-	for attempt := 0; attempt < 3; attempt++ {
+	for attempt := 0; ; attempt++ {
 		b, err := t.Get(id, length)
 		if err != nil {
 			return nil, err
@@ -59,26 +75,64 @@ func exchange(t featureTransport, command []byte, id byte, length int, delay tim
 		if b[1] == 1 {
 			return b, nil
 		}
-		if b[1] != 3 {
-			return nil, fmt.Errorf("OP1w 4K v2 命令 %02x 失败，状态 %02x", command[1], b[1])
+		if b[1] != 3 || attempt == 2 {
+			return nil, commandStatusError{command[1], b[1]}
 		}
-		if attempt < 2 {
-			pause(time.Duration(attempt+1) * 200 * time.Millisecond)
-		}
+		pause(time.Duration(attempt+1) * 200 * time.Millisecond)
 	}
-	return nil, fmt.Errorf("OP1w 4K v2 忙碌或离线")
 }
 
-func readProfile(t featureTransport, pause func(time.Duration)) ([]byte, error) {
-	b, err := exchange(t, request(0x12), 0xa0, profileReportLen, 350*time.Millisecond, pause)
+// Every receiver command needs a fresh check: changing the polling rate
+// can reset the bridge even between a write acknowledgement and readback.
+func (p protocol) prepareWireless() error {
+	probe := request(0x0f)
+	const delay = 300 * time.Millisecond
+	probe[2] = 0x01
+	_, err := exchange(p.transport, probe, 0xa1, shortReportLen, delay, p.pause)
+	if err == nil {
+		return nil
+	}
+	if _, ok := err.(commandStatusError); !ok {
+		return err
+	}
+	probe[2] = 0x0f
+	for attempt := 0; ; attempt++ {
+		_, err = exchange(p.transport, probe, 0xa1, shortReportLen, delay, p.pause)
+		if err == nil {
+			return nil
+		}
+		status, ok := err.(commandStatusError)
+		if !ok {
+			return err
+		}
+		if status.status != 0x08 || attempt == 1 {
+			return fmt.Errorf("OP1w 4K v2 无线鼠标离线，射频桥未就绪: %w", err)
+		}
+		p.pause(100 * time.Millisecond)
+	}
+}
+
+func (p protocol) command(report []byte, id byte, length, wiredMS, wirelessMS int) ([]byte, error) {
+	delay := wiredMS
+	if p.wireless {
+		if err := p.prepareWireless(); err != nil {
+			return nil, err
+		}
+		delay = wirelessMS
+	}
+	return exchange(p.transport, report, id, length, time.Duration(delay)*time.Millisecond, p.pause)
+}
+
+func (p protocol) readProfile() ([]byte, error) {
+	b, err := p.command(request(0x12), 0xa0, profileReportLen, 350, 400)
 	if err != nil {
 		return nil, err
 	}
 	return append([]byte(nil), b[0x10:0x410]...), nil
 }
 
-func checkMouse(t featureTransport, pause func(time.Duration)) error {
-	b, err := exchange(t, request(0x0e), 0xa1, shortReportLen, 300*time.Millisecond, pause)
+func (p protocol) checkMouse() error {
+	b, err := p.command(request(0x0e), 0xa1, shortReportLen, 300, 350)
 	if err != nil {
 		return err
 	}
@@ -87,6 +141,32 @@ func checkMouse(t featureTransport, pause func(time.Duration)) error {
 		return fmt.Errorf("未收到 OP1w 4K v2 鼠标身份回复: PID %04x", pid)
 	}
 	return nil
+}
+
+func (p protocol) readSettings() (Settings, error) {
+	if err := p.checkMouse(); err != nil {
+		return Settings{}, err
+	}
+	raw, err := p.readProfile()
+	if err != nil {
+		return Settings{}, err
+	}
+	return decodeSettings(raw)
+}
+
+func (p protocol) readBattery() (int, error) {
+	if err := p.checkMouse(); err != nil {
+		return 0, err
+	}
+	b, err := p.command(request(0xb4), 0xa1, shortReportLen, 300, 350)
+	if err != nil {
+		return 0, err
+	}
+	percent, _, ok := decodeBattery(b)
+	if !ok {
+		return 0, fmt.Errorf("OP1w 4K v2 电量回复无效: %d", b[0x10])
+	}
+	return percent, nil
 }
 
 func timerValue(b byte) (int, error) {
@@ -222,8 +302,11 @@ func buildReports(raw []byte, want Settings) (sensor, performance []byte, err er
 	return sensor, performance, nil
 }
 
-func applySettings(t featureTransport, want Settings, pause func(time.Duration), writeDelay time.Duration) error {
-	raw, err := readProfile(t, pause)
+func (p protocol) applySettings(want Settings) error {
+	if err := p.checkMouse(); err != nil {
+		return err
+	}
+	raw, err := p.readProfile()
 	if err != nil {
 		return err
 	}
@@ -235,14 +318,14 @@ func applySettings(t featureTransport, want Settings, pause func(time.Duration),
 		if report == nil {
 			continue
 		}
-		if _, err = exchange(t, report, 0xa1, shortReportLen, writeDelay, pause); err != nil {
+		if _, err = p.command(report, 0xa1, shortReportLen, 500, 880); err != nil {
 			return err
 		}
 	}
 	if sensor == nil && performance == nil {
 		return nil
 	}
-	after, err := readProfile(t, pause)
+	after, err := p.readProfile()
 	if err != nil {
 		return fmt.Errorf("设置已发送，但读回未确认: %w", err)
 	}

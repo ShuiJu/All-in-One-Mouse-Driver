@@ -257,16 +257,16 @@ func TestDiscoveryErrorRetainsDevicesUntilActivity(t *testing.T) {
 	writes := len(hw.writes)
 	hw.devices = known
 	hw.discoverErr = nil
-	if !e.NotifyMouseActivity(`\\?\hid#vid_37b0&pid_0010&mi_02#l1`) {
+	if !e.NotifyMouseActivity(`\\?\hid#vid_37b0&pid_0010&mi_02#l1`, "") {
 		t.Fatal("known recovery activity was not accepted")
 	}
 	e.step(false)
 	if len(hw.writes) != writes+1 || !e.NeedsRecovery() || hw.writes[len(hw.writes)-1] != "l1" {
 		t.Fatalf("activity touched the wrong devices: writes=%v recovery=%v", hw.writes, e.NeedsRecovery())
 	}
-	e.NotifyMouseActivity(`\\?\hid#vid_25a7&pid_2001&mi_00#v1`)
+	e.NotifyMouseActivity(`\\?\hid#vid_25a7&pid_2001&mi_00#v1`, "")
 	e.step(false)
-	e.NotifyMouseActivity(`\\?\hid#vid_25a7&pid_2001&mi_00#v2`)
+	e.NotifyMouseActivity(`\\?\hid#vid_25a7&pid_2001&mi_00#v2`, "")
 	e.step(false)
 	if len(hw.writes) != writes+3 || e.NeedsRecovery() {
 		t.Fatalf("activity did not recover devices: writes=%d recovery=%v", len(hw.writes), e.NeedsRecovery())
@@ -299,10 +299,10 @@ func TestRecoveryActivityCoalesces(t *testing.T) {
 	e.Tick()
 	e.recoveryTargets["l1"] = true
 	e.recoveryPending.Store(true)
-	if !e.NotifyMouseActivity(`\\?\hid#vid_37b0&pid_0010&mi_02#l1`) {
+	if !e.NotifyMouseActivity(`\\?\hid#vid_37b0&pid_0010&mi_02#l1`, "") {
 		t.Fatal("first recovery activity was rejected")
 	}
-	if e.NotifyMouseActivity(`\\?\hid#vid_37b0&pid_0010&mi_02#l1`) {
+	if e.NotifyMouseActivity(`\\?\hid#vid_37b0&pid_0010&mi_02#l1`, "") {
 		t.Fatal("recovery activity was not coalesced")
 	}
 	if !e.NeedsRecovery() || e.scanRequested.Load() || len(e.recoveryRequested) != 1 {
@@ -329,7 +329,7 @@ func TestUnknownRecoveryScansAfterActivity(t *testing.T) {
 	}
 	hw.devices = known
 	hw.discoverErr = nil
-	if !e.NotifyMouseActivity(`\\?\hid#vid_25a7&pid_2001&mi_00#unknown`) {
+	if !e.NotifyMouseActivity(`\\?\hid#vid_25a7&pid_2001&mi_00#unknown`, "") {
 		t.Fatal("unknown recovery activity was not accepted")
 	}
 	e.step(false)

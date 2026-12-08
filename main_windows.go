@@ -14,11 +14,11 @@ import (
 	"syscall"
 )
 
-const appVersion = "V0.2.3"
+const appVersion = "V0.2.4"
 
 func main() {
 	runtime.LockOSThread()
-	probe := flag.Bool("probe", false, "Read device identities and headset status/settings without applying settings")
+	probe := flag.Bool("probe", false, "Read device identities and supported status/settings without applying settings")
 	version := flag.Bool("version", false, "Print the Mouse Hub version and exit")
 	dataArg := flag.String("data", "", "Portable data directory")
 	hidden := flag.Bool("hidden", false, "Start in the system tray")
@@ -44,7 +44,7 @@ func main() {
 		data = filepath.Join(filepath.Dir(exe), "data-qa")
 	}
 	if *probe {
-		devices, err := (hub.WindowsHardware{}).Discover()
+		devices, err := (hub.WindowsHardware{}).Probe()
 		payload := map[string]any{"version": appVersion, "devices": devices, "conflicts": platform.LegacyProcesses()}
 		if err != nil {
 			payload["error"] = err.Error()

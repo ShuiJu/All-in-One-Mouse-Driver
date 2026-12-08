@@ -88,7 +88,7 @@ func TestStatusRefreshFailureQueuesReceiverRecovery(t *testing.T) {
 			if after := e.Counters(); after.Writes != before.Writes || after.BatteryQueries != before.BatteryQueries {
 				t.Fatal("an idle wake retried the failed refresh")
 			}
-			if !e.NotifyMouseActivity(d.path) {
+			if !e.NotifyMouseActivity(d.path, "") {
 				t.Fatal("receiver activity was not accepted")
 			}
 			e.step(false)
@@ -135,7 +135,7 @@ func TestActivityCompletesIdentityAndCapabilitiesAfterSleepingStartup(t *testing
 			}
 			e.hw = hw
 			e.step(false)
-			if e.Counters().Writes != 0 || !e.NotifyMouseActivity(d.path) {
+			if e.Counters().Writes != 0 || !e.NotifyMouseActivity(d.path, "") {
 				t.Fatal("sleeping startup was not queued without writing")
 			}
 			e.step(false)
@@ -156,7 +156,7 @@ func TestActivityReadbackConfirmsOnlineWithoutForeground(t *testing.T) {
 	hw := &recoveryHardware{fakeHardware: base, want: Parameters{Mode: "office", Poll: 1000}}
 	e.hw = hw
 	e.step(false)
-	if !e.NotifyMouseActivity(d.path) {
+	if !e.NotifyMouseActivity(d.path, "") {
 		t.Fatal("no recovery target")
 	}
 	e.RefreshDevices() // Coalesces with activity; readback confirms responsiveness.
@@ -178,7 +178,7 @@ func TestSleepApplyFailuresAreDeduplicatedAcrossRetries(t *testing.T) {
 			// Simulate elapsed cooldown on this single-threaded engine.
 			delete(e.recoveryLastNano, d.ID)
 		}
-		if !e.NotifyMouseActivity(d.path) {
+		if !e.NotifyMouseActivity(d.path, "") {
 			t.Fatal("retry was not queued")
 		}
 		e.step(false)
@@ -262,7 +262,7 @@ func TestConcurrentActivityRefreshUpdateAndSnapshot(t *testing.T) {
 	for i := range 4 {
 		worker(func() {
 			for range 100 {
-				if e.NotifyMouseActivity(concurrentRecoveryPath) {
+				if e.NotifyMouseActivity(concurrentRecoveryPath, "") {
 					accepted.Add(1)
 				}
 			}
@@ -270,7 +270,7 @@ func TestConcurrentActivityRefreshUpdateAndSnapshot(t *testing.T) {
 		worker(func() {
 			for range 100 {
 				e.RefreshDevices()
-				if e.NotifyMouseActivity("unrelated") {
+				if e.NotifyMouseActivity("unrelated", "") {
 					t.Error("activity from another receiver was accepted")
 				}
 			}

@@ -73,6 +73,12 @@ func main() {
 			entry.Error = err.Error()
 		} else {
 			entry.Settings = &s
+			entry.MousePID = endgame.WiredPID // ReadSettings validates the attached mouse's PID.
+			if battery, _, ok := endgame.ReadBattery(d); ok {
+				entry.Battery = &battery
+			} else {
+				entry.Error = "未收到有效 OP1w 4K v2 电量回复"
+			}
 		}
 		out.Devices = append(out.Devices, entry)
 	}

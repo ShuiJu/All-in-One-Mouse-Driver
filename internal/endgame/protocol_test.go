@@ -157,28 +157,34 @@ func response(id byte, n int, status byte) []byte {
 func profileResponse(p []byte) []byte { b := response(0xa0, 0x411, 1); copy(b[0x10:], p); return b }
 func noPause(time.Duration)           {}
 
+func mouseResponse() []byte {
+	b := response(0xa1, 64, 1)
+	b[0x12], b[0x13] = WiredPID&0xff, WiredPID>>8
+	return b
+}
+
 func TestApplyRequiresSuccessfulReadbackAndDoesNotRetryWrites(t *testing.T) {
 	raw := fixtureProfile()
 	want := Settings{Poll: 4000, LOD: 10, ForceMaxFPS: true, DeepSleep: 3}
-	s := &scriptedTransport{replies: [][]byte{profileResponse(raw), response(0xa1, 64, 1), profileResponse(raw)}}
-	if err := applySettings(s, want, noPause, 500*time.Millisecond); err == nil {
+	s := &scriptedTransport{replies: [][]byte{mouseResponse(), profileResponse(raw), response(0xa1, 64, 1), profileResponse(raw)}}
+	if err := deviceProtocol(DeviceInfo{PID: WiredPID}, s, noPause).applySettings(want); err == nil {
 		t.Fatal("ack without changed readback accepted")
 	}
-	if len(s.sent) != 3 || s.sent[1][1] != 0x15 {
+	if len(s.sent) != 4 || s.sent[2][1] != 0x15 {
 		t.Fatalf("unexpected commands: %x", s.sent)
 	}
-	s = &scriptedTransport{replies: [][]byte{response(0xa0, 0x411, 3), response(0xa0, 0x411, 3), response(0xa0, 0x411, 3)}}
-	if err := applySettings(s, want, noPause, 500*time.Millisecond); err == nil || len(s.sent) != 1 {
+	s = &scriptedTransport{replies: [][]byte{mouseResponse(), response(0xa0, 0x411, 3), response(0xa0, 0x411, 3), response(0xa0, 0x411, 3)}}
+	if err := deviceProtocol(DeviceInfo{PID: WiredPID}, s, noPause).applySettings(want); err == nil || len(s.sent) != 2 {
 		t.Fatal("busy read caused write or success")
 	}
 	for _, bad := range [][]byte{response(0xa0, 12, 1), response(0xa2, 0x411, 1), response(0xa0, 0x411, 0)} {
-		s = &scriptedTransport{replies: [][]byte{bad}}
-		if err := applySettings(s, want, noPause, 500*time.Millisecond); err == nil || len(s.sent) != 1 {
+		s = &scriptedTransport{replies: [][]byte{mouseResponse(), bad}}
+		if err := deviceProtocol(DeviceInfo{PID: WiredPID}, s, noPause).applySettings(want); err == nil || len(s.sent) != 2 {
 			t.Fatal("invalid profile accepted")
 		}
 	}
 	s = &scriptedTransport{failSet: true}
-	if _, err := readProfile(s, noPause); err == nil {
+	if _, err := deviceProtocol(DeviceInfo{PID: WiredPID}, s, noPause).readProfile(); err == nil {
 		t.Fatal("failed send accepted")
 	}
 }
@@ -189,7 +195,7 @@ func TestObservedA1HeaderForLargeProfileAndDisabledTimers(t *testing.T) {
 	b := profileResponse(raw)
 	b[0] = 0xa1 // Observed on the user's receiver for an A0 / 0x411 request.
 	s := &scriptedTransport{replies: [][]byte{b}}
-	got, err := readProfile(s, noPause)
+	got, err := deviceProtocol(DeviceInfo{PID: WiredPID}, s, noPause).readProfile()
 	if err != nil || !bytes.Equal(got, raw) {
 		t.Fatalf("large A1 response: %v", err)
 	}
@@ -224,7 +230,7 @@ func TestControlInterfaceIdentityAndBattery(t *testing.T) {
 		b := response(0xa1, 64, 1)
 		b[0x12], b[0x13] = byte(pid), byte(pid>>8)
 		s := &scriptedTransport{replies: [][]byte{b}}
-		if (checkMouse(s, noPause) == nil) != (pid == 0x1984) {
+		if (deviceProtocol(DeviceInfo{PID: WiredPID}, s, noPause).checkMouse() == nil) != (pid == 0x1984) {
 			t.Fatalf("identity PID %04x", pid)
 		}
 	}

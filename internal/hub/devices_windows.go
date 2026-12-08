@@ -53,6 +53,15 @@ func deviceID(brand, path string) string {
 	return fmt.Sprintf("%s-%x", brand, sha256.Sum256([]byte(strings.ToLower(path))))[:22]
 }
 func (WindowsHardware) Discover() ([]Device, error) {
+	return discover(false)
+}
+
+// Probe includes current OP1w settings and battery without applying anything.
+func (WindowsHardware) Probe() ([]Device, error) {
+	return discover(true)
+}
+
+func discover(probe bool) ([]Device, error) {
 	out := []Device{}
 	var errs []string
 	ls, err := lamzu.EnumerateLamzuDevices()
@@ -88,7 +97,7 @@ func (WindowsHardware) Discover() ([]Device, error) {
 		errs = append(errs, err.Error())
 	}
 	for _, d := range es {
-		device := readDeviceIdentity(Device{Brand: "endgame", path: d.Path, hid: deviceHandles{e: d}}, false)
+		device := observeEndgame(Device{Brand: "endgame", path: d.Path, hid: deviceHandles{e: d}}, probe)
 		out = append(out, device)
 	}
 	ms, err := moondrop.Enumerate()
@@ -145,14 +154,27 @@ func readDeviceIdentity(d Device, onActivity bool) Device {
 			}
 		}
 	case "endgame":
-		d.Name = "OP1w 4K v2"
-		d.IdentitySource = "未收到有效 OP1w 4K v2 设置读回"
-		if settings, err := endgame.ReadSettings(d.hid.e); err == nil {
-			setMouseIdentity(&d, endgame.WiredPID, d.Name, "鼠标设备信息回复中的 PID")
-			d.GlassMode = settings.GlassMode
-		}
+		return observeEndgame(d, false)
 	case "moondrop":
 		return observeMoondrop(d, moondrop.Inspect)
+	}
+	return d
+}
+
+func observeEndgame(d Device, probe bool) Device {
+	d.Name = "OP1w 4K v2"
+	d.IdentityStatus = IdentityUnavailable
+	d.IdentitySource = "未收到有效 OP1w 4K v2 设置读回"
+	settings, err := endgame.ReadSettings(d.hid.e)
+	if err != nil {
+		return d
+	}
+	setMouseIdentity(&d, endgame.WiredPID, d.Name, "鼠标设备信息回复中的 PID")
+	d.GlassMode = settings.GlassMode
+	if probe {
+		p := endgameParameters(settings)
+		d.Applied = &p
+		d.Battery, d.Charging = (WindowsHardware{}).Battery(d)
 	}
 	return d
 }
@@ -166,23 +188,28 @@ func setMouseIdentity(d *Device, pid uint16, model, source string) {
 	}
 }
 
+// The control handles already carry the physical ContainerID from enumeration.
+func (d Device) containerID() string {
+	switch d.Brand {
+	case "lamzu":
+		return d.hid.l.ContainerID
+	case "vaxee":
+		return d.hid.v.ContainerID
+	case "endgame":
+		return d.hid.e.ContainerID
+	case "moondrop":
+		return d.hid.m.ContainerID
+	default:
+		return ""
+	}
+}
+
 func assignDeviceIDs(ds []Device) {
 	keys := make([]string, len(ds))
 	counts := make(map[string]int, len(ds))
 	for i, d := range ds {
-		key := "path:" + recoveryPathKey(d.path)
-		var container string
-		switch d.Brand {
-		case "lamzu":
-			container = d.hid.l.ContainerID
-		case "vaxee":
-			container = d.hid.v.ContainerID
-		case "endgame":
-			container = d.hid.e.ContainerID
-		case "moondrop":
-			container = d.hid.m.ContainerID
-		}
-		if container := strings.ToLower(strings.TrimSpace(container)); container != "" {
+		key := "path:" + devicePathKey(d.path)
+		if container := strings.ToLower(strings.TrimSpace(d.containerID())); container != "" {
 			key = "container:" + container
 		}
 		keys[i] = key

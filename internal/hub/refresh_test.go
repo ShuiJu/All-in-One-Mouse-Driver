@@ -62,7 +62,7 @@ func TestNotificationForAnotherDeviceDoesNotReapplyExistingMice(t *testing.T) {
 		t.Fatalf("adding mouse rewrote other devices: %v", hw.writes)
 	}
 	hw.devices = hw.devices[:3]
-	e.DeviceRemoved(`\\?\hid#unrelated-device`)
+	e.DeviceRemoved(`\\?\hid#unrelated-device`, "")
 	e.step(false)
 	if len(hw.writes) != 4 {
 		t.Fatalf("removing unrelated device rewrote mice: %v", hw.writes)
@@ -88,7 +88,7 @@ func TestCoalescedReconnectChecksOnlyRemovedReceiver(t *testing.T) {
 		hw.settings[d.ID] = *d.Applied
 	}
 	e.hw = hw
-	e.DeviceRemoved(base.devices[1].path)
+	e.DeviceRemoved(base.devices[1].path, "")
 	e.DevicesChanged()
 	e.step(false)
 	if len(base.writes) != 3 || len(hw.reads) != 1 || hw.reads[0] != "v1" {
@@ -97,7 +97,7 @@ func TestCoalescedReconnectChecksOnlyRemovedReceiver(t *testing.T) {
 	reset := hw.settings["v1"]
 	reset.MotionSync = !reset.MotionSync
 	hw.settings["v1"] = reset
-	e.DeviceRemoved(base.devices[1].path)
+	e.DeviceRemoved(base.devices[1].path, "")
 	e.step(false)
 	if len(base.writes) != 4 || base.writes[3] != "v1" {
 		t.Fatalf("reset receiver did not exclusively reapply: %v", base.writes)

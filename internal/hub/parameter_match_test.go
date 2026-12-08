@@ -44,7 +44,7 @@ func TestLamzuReconnectWithUnspecifiedTrajectorySkipsWrite(t *testing.T) {
 	actual := *e.Snapshot().Devices[0].Applied
 	actual.Trajectory = "stable"
 	e.hw = &stateRefreshHardware{fakeHardware: base, settings: map[string]Parameters{"l1": actual}}
-	e.DeviceRemoved(base.devices[0].path)
+	e.DeviceRemoved(base.devices[0].path, "")
 	e.step(false)
 	if len(base.writes) != 1 || *e.Snapshot().Devices[0].Applied != actual {
 		t.Fatal("reconnect rewrote an unspecified trajectory or discarded its observed value")

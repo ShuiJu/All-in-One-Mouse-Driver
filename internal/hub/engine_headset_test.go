@@ -58,7 +58,7 @@ func TestHeadsetForegroundRecoveryIsRateLimitedPerDevice(t *testing.T) {
 	hw := &headsetEngineHardware{fakeHardware: base, refreshes: map[string]int{}}
 	e.hw = hw
 	e.step(false)
-	if e.NeedsRecovery() || e.NotifyMouseActivity(a.path) || len(base.writes) != 0 || base.batteries != 0 {
+	if e.NeedsRecovery() || e.NotifyMouseActivity(a.path, "") || len(base.writes) != 0 || base.batteries != 0 {
 		t.Fatal("offline headsets registered mouse recovery or were queried for battery/settings")
 	}
 
@@ -120,7 +120,7 @@ func TestHeadsetRecoveryRespectsConflictAndPause(t *testing.T) {
 	}}
 	e.hw = hw
 	e.step(false)
-	if !e.NeedsRecovery() || e.NotifyMouseActivity(d.path) || !e.NotifyMouseActivity("mouse") {
+	if !e.NeedsRecovery() || e.NotifyMouseActivity(d.path, "") || !e.NotifyMouseActivity("mouse", "") {
 		t.Fatal("a pending mouse must enable mouse recovery for the mouse only")
 	}
 	// Clear the mouse activity queued above; this test targets the headset.

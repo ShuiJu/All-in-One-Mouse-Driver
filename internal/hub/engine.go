@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -65,8 +66,8 @@ type engineRecovery struct {
 type engineDiscovery struct {
 	scanRequested          atomic.Bool
 	statusRefreshRequested atomic.Bool
-	removedPaths           map[string]bool // Paired with scanRequested under mu.
-	hasScanned             bool            // Guarded by io.
+	removedPaths           map[string]string // Interface path to ContainerID; guarded by mu.
+	hasScanned             bool              // Guarded by io.
 	cachedError            error
 }
 
@@ -106,7 +107,8 @@ const (
 	visibleRefreshInterval   = 45 * time.Second
 )
 
-func recoveryPathKey(path string) string {
+// Keep the historical path-based device IDs when a ContainerID is unavailable.
+func devicePathKey(path string) string {
 	path = strings.ToLower(strings.TrimSpace(path))
 	for _, marker := range []string{"&mi_", "#mi_", "&col", "#col"} {
 		for {
@@ -120,16 +122,81 @@ func recoveryPathKey(path string) string {
 	return strings.TrimSuffix(path, `\kbd`)
 }
 
-func recoveryPathMatches(devicePath, inputPath string) bool {
-	if devicePath == "" || inputPath == "" {
-		return false
+func recoveryPathKey(path string) string {
+	path = devicePathKey(path)
+	if strings.HasPrefix(path, `\??\`) {
+		path = `\\?\` + path[4:]
 	}
-	return recoveryPathKey(devicePath) == recoveryPathKey(inputPath)
+	if i := strings.LastIndex(path, "#{"); i >= 0 && len(path)-i == 39 && strings.HasSuffix(path, "}") {
+		path = strings.TrimSuffix(path[:i], `\kbd`)
+	}
+	return path
+}
+
+func recoveryPathMatches(devicePath, inputPath string) bool {
+	key := recoveryPathKey(devicePath)
+	return key != "" && key == recoveryPathKey(inputPath)
+}
+
+var recoveryVIDPID = regexp.MustCompile(`(?:^|[#\\])(vid_[0-9a-f]{4}&pid_[0-9a-f]{4})(?:[&#\\]|$)`)
+
+func recoveryProduct(path string) string {
+	m := recoveryVIDPID.FindStringSubmatch(strings.ToLower(path))
+	if m == nil {
+		return ""
+	}
+	return m[1]
+}
+
+// recoveryDevice finds a unique pending mouse. A known ContainerID mismatch
+// rules out a device even when its model or normalized path matches.
+func (e *Engine) recoveryDevice(path, containerID string) string {
+	pathKey, product := recoveryPathKey(path), recoveryProduct(path)
+	var id string
+	var rank, productCount int
+	for _, d := range e.state.Devices {
+		if d.Brand == "moondrop" {
+			continue
+		}
+		pending := e.recoveryTargets[d.ID]
+		sameProduct := pending && product != "" && recoveryProduct(d.path) == product
+		if sameProduct {
+			productCount++
+		}
+		container := d.containerID()
+		samePath := pathKey != "" && recoveryPathKey(d.path) == pathKey
+		match := 0
+		switch {
+		case containerID != "" && container != "":
+			if container == containerID {
+				match = 3
+				if samePath {
+					match = 4 // Disambiguate multiple control devices in one container.
+				}
+			}
+		case samePath:
+			match = 2
+		case sameProduct:
+			match = 1
+		}
+		if match > rank {
+			id, rank = "", match
+			if pending {
+				id = d.ID
+			}
+		} else if match != 0 && match == rank {
+			id = ""
+		}
+	}
+	if rank == 1 && productCount != 1 {
+		return ""
+	}
+	return id
 }
 
 // NotifyMouseActivity is called only while recovery input is registered. It
 // does no HID work; it queues one retry for the matching physical device.
-func (e *Engine) NotifyMouseActivity(path string) bool {
+func (e *Engine) NotifyMouseActivity(path, containerID string) bool {
 	if path == "" || !e.recoveryPending.Load() {
 		return false
 	}
@@ -138,13 +205,7 @@ func (e *Engine) NotifyMouseActivity(path string) bool {
 	if !e.recoveryPending.Load() {
 		return false
 	}
-	var id string
-	for _, d := range e.state.Devices {
-		if d.Brand != "moondrop" && e.recoveryTargets[d.ID] && recoveryPathMatches(d.path, path) {
-			id = d.ID
-			break
-		}
-	}
+	id := e.recoveryDevice(path, containerID)
 	if id == "" {
 		if !e.emptyFailedScan {
 			return false
@@ -197,13 +258,15 @@ func (e *Engine) DevicesChanged() {
 
 // DeviceRemoved retains the removed interface so a coalesced remove/arrival
 // can verify just that receiver instead of invalidating every mouse's cache.
-func (e *Engine) DeviceRemoved(path string) {
+func (e *Engine) DeviceRemoved(path, containerID string) {
 	e.mu.Lock()
 	if path != "" {
 		if e.removedPaths == nil {
-			e.removedPaths = map[string]bool{}
+			e.removedPaths = map[string]string{}
 		}
-		e.removedPaths[path] = true
+		if e.removedPaths[path] == "" {
+			e.removedPaths[path] = containerID
+		}
 	}
 	e.scanRequested.Store(true)
 	e.mu.Unlock()
@@ -598,8 +661,13 @@ func (e *Engine) stepWithRefresh(force, periodic bool) bool {
 			return reader.ReadSettings(*d)
 		}
 		if _, applied := e.last[id]; applied && auto && fgErr == nil {
-			for path := range removedPaths {
-				if !recoveryPathMatches(d.path, path) {
+			container := d.containerID()
+			for path, removedContainer := range removedPaths {
+				match := removedContainer == container
+				if removedContainer == "" || container == "" {
+					match = recoveryPathMatches(d.path, path)
+				}
+				if !match {
 					continue
 				}
 				// A same-path reconnect may reset firmware, but identical

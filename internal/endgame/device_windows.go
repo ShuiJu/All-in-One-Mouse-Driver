@@ -67,14 +67,7 @@ func ReadSettings(d DeviceInfo) (Settings, error) {
 		return Settings{}, err
 	}
 	defer closeHandle(h.handle)
-	if err = checkMouse(h, time.Sleep); err != nil {
-		return Settings{}, err
-	}
-	p, err := readProfile(h, time.Sleep)
-	if err != nil {
-		return Settings{}, err
-	}
-	return decodeSettings(p)
+	return deviceProtocol(d, h, time.Sleep).readSettings()
 }
 
 func ApplySettings(d DeviceInfo, s Settings) error {
@@ -88,14 +81,7 @@ func ApplySettings(d DeviceInfo, s Settings) error {
 		return err
 	}
 	defer closeHandle(h.handle)
-	if err = checkMouse(h, time.Sleep); err != nil {
-		return err
-	}
-	delay := 500 * time.Millisecond
-	if d.PID == ReceiverPID {
-		delay = 880 * time.Millisecond
-	}
-	return applySettings(h, s, time.Sleep, delay)
+	return deviceProtocol(d, h, time.Sleep).applySettings(s)
 }
 
 func ReadBattery(d DeviceInfo) (int, bool, bool) {
@@ -106,13 +92,9 @@ func ReadBattery(d DeviceInfo) (int, bool, bool) {
 		return 0, false, false
 	}
 	defer closeHandle(h.handle)
-	if err = checkMouse(h, time.Sleep); err != nil {
-		return 0, false, false
-	}
-	b, err := exchange(h, request(0xb4), 0xa1, shortReportLen, 300*time.Millisecond, time.Sleep)
+	p, err := deviceProtocol(d, h, time.Sleep).readBattery()
 	if err != nil {
 		return 0, false, false
 	}
-	p, _, ok := decodeBattery(b)
-	return p, d.PID == WiredPID && p < 100, ok
+	return p, d.PID == WiredPID && p < 100, true
 }

@@ -21,6 +21,8 @@ type deviceReadback struct {
 	Model    string            `json:"model"`
 	Pages    map[string]string `json:"pages,omitempty"`
 	Settings *endgame.Settings `json:"settings,omitempty"`
+	MousePID uint16            `json:"mousePID,omitempty"`
+	Battery  *int              `json:"battery,omitempty"`
 	Error    string            `json:"error,omitempty"`
 	Headset  *headsetReadback  `json:"headset,omitempty"`
 }
