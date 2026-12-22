@@ -14,7 +14,7 @@ import (
 	"syscall"
 )
 
-const appVersion = "V0.2.4"
+const appVersion = "V0.2.5"
 
 func main() {
 	runtime.LockOSThread()
