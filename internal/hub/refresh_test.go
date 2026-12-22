@@ -112,6 +112,7 @@ func (h *stateRefreshHardware) Battery(Device) (*int, *bool) {
 
 func TestStatusRefreshUpdatesObservedStateWithoutReapplying(t *testing.T) {
 	e, base, _, _ := setup(t)
+	e.SetForeground(true)
 	e.step(false)
 	hw := &stateRefreshHardware{fakeHardware: base, settings: map[string]Parameters{}, battery: 42}
 	for _, d := range e.Snapshot().Devices {

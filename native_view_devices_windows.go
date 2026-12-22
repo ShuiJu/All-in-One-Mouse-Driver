@@ -32,7 +32,7 @@ func deviceBrandVisual(brand string) (string, uint32) {
 	case "moondrop":
 		return "MOONDROP", 0xf43f5e
 	case "rapoo":
-		return "RAPOO", 0x38bdf8
+		return "RAPOO", 0xA855F7
 	default:
 		return "MOUSE HUB", uiAccent
 	}
@@ -156,7 +156,7 @@ func (u *nativeUI) homeSummary(d *hub.Device) [3]string {
 	if headset {
 		summary = [3]string{"双麦降噪 —", "数字增益 —", "待机离线"}
 	} else if rapoo {
-		summary = [3]string{"2.4G 无线", "休眠 —"}
+		summary = [3]string{"—", "—", "休眠 —"}
 	}
 	if !deviceOnline(d) {
 		return summary
@@ -166,18 +166,6 @@ func (u *nativeUI) homeSummary(d *hub.Device) [3]string {
 		if d.Firmware != "" {
 			summary[2] = "固件 v" + d.Firmware
 		}
-	}
-	if rapoo {
-		if d.Applied != nil {
-			summary[1] = "休眠 " + rapooSleepText(d.Applied.Sleep)
-			if d.Applied.Poll != 0 {
-				summary[0] = fmt.Sprintf("%d Hz", d.Applied.Poll)
-			}
-			if d.Applied.Mode != "" {
-				summary[2] = deviceModeText(d.Brand, d.Applied.Mode)
-			}
-		}
-		return summary
 	}
 	p := d.Applied
 	c := u.state.Config
@@ -189,6 +177,14 @@ func (u *nativeUI) homeSummary(d *hub.Device) [3]string {
 		p = &configured
 	}
 	if p == nil {
+		return summary
+	}
+	if rapoo {
+		summary[0] = deviceModeText(d.Brand, p.Mode)
+		if p.Poll > 0 {
+			summary[1] = fmt.Sprintf("%d Hz", p.Poll)
+		}
+		summary[2] = "休眠 " + rapooSleepShortText(p.Sleep)
 		return summary
 	}
 	if headset {

@@ -239,6 +239,7 @@ try {
     $appQAView = 0x8006
     $appQASelect = 0x8007
     $appQADevice = 0x8008
+    $appQATab = 0x8009
     $wmMouseWheel = 0x020A
     $wmClose = 0x0010
     $noPopup = 0
@@ -247,6 +248,7 @@ try {
     $micGainPopup = 3
     $parametersPage = 2
     $profilesPage = 3
+    $rtPage = 6
     $pages = @(
         @{ Index = 0; Popup = $noPopup; File = '00-home.png' }
         @{ Index = 1; Popup = $noPopup; File = '01-performance.png' }
@@ -305,6 +307,34 @@ try {
             Save-QAImage 'moondrop-profile-popup.png'
         }
     }
+    # Rapoo VT3s and VT2 RT QA views (devices 4 and 5 in --qa-all-brands).
+    Send-QAMessage $appQADevice 4 -RequireAck
+    Send-QAMessage $appQAView $parametersPage $noPopup -RequireAck
+    Start-Sleep -Milliseconds 250
+    Save-QAImage 'rapoo-vt3s-parameters.png'
+
+    Send-QAMessage $appQADevice 5 -RequireAck
+    foreach ($page in @(
+        @{ Index = 0; Name = 'home' },
+        @{ Index = 1; Name = 'performance' },
+        @{ Index = $parametersPage; Name = 'parameters' }
+    )) {
+        Send-QAMessage $appQAView $page.Index $noPopup -RequireAck
+        Start-Sleep -Milliseconds 250
+        Save-QAImage ('rapoo-vt2rt-{0}.png' -f $page.Name)
+    }
+    Send-QAMessage $appQAView $rtPage $noPopup -RequireAck
+    foreach ($rtTab in @(
+        @{ Index = 0; Name = 'travel' },
+        @{ Index = 1; Name = 'rapid' },
+        @{ Index = 2; Name = 'vibration' },
+        @{ Index = 3; Name = 'sound' }
+    )) {
+        Send-QAMessage $appQATab $rtTab.Index -RequireAck
+        Start-Sleep -Milliseconds 250
+        Save-QAImage ('rapoo-vt2rt-rt-{0}.png' -f $rtTab.Name)
+    }
+
     Send-QAMessage $appQADevice 0 -RequireAck
 
     # Sample the same Profiles page with no popup before and after the normal tray hide.

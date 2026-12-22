@@ -169,8 +169,17 @@ func readDeviceSettings(d DeviceInfo, bank *ModeBank) (s Settings, err error) {
 }
 
 func ApplySettings(d DeviceInfo, s Settings) error {
+	return ApplySettingsDiff(d, nil, s)
+}
+
+// ApplySettingsDiff uses an optional confirmed baseline prev to skip redundant
+// radio reads and writes for unchanged fields. Pass nil to reconcile all fields.
+func ApplySettingsDiff(d DeviceInfo, prev *Settings, s Settings) error {
 	if err := s.ValidateFor(d.PID); err != nil {
 		return err
+	}
+	if prev != nil && *prev == s {
+		return nil
 	}
 	m := modelFor(d.PID)
 	return withDevice(d, func(command exchange) error {
@@ -178,7 +187,7 @@ func ApplySettings(d DeviceInfo, s Settings) error {
 		if err != nil {
 			return err
 		}
-		return applySettings(m, l, command, s)
+		return applySettingsDiff(m, l, command, prev, s)
 	})
 }
 

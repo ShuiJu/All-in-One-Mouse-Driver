@@ -742,6 +742,8 @@ func (c *renderCanvas) rasterIcon(name string, originX, originY, scale float32, 
 		dot(5, 11, 2.15)
 		dot(12, 15, 2.15)
 		dot(19, 9, 2.15)
+	case "bolt":
+		path(13.5, 3, 5.5, 13, 12, 13, 10.5, 21, 18.5, 11, 12, 11, 13.5, 3)
 	case "profiles":
 		path(7, 5.5, 8.5, 3.5, 18.5, 3.5, 20.5, 5.5, 20.5, 16.5)
 		box(3.5, 6.5, 17.5, 21, 2.6)

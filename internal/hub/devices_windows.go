@@ -317,6 +317,21 @@ func (WindowsHardware) Apply(d Device, p Parameters) error {
 	}
 	return verifyApplied(d, p)
 }
+func (WindowsHardware) ApplyDiff(d Device, prev *Parameters, next Parameters) error {
+	if d.Brand == "rapoo" {
+		if err := validateParams(d.Brand, next); err != nil {
+			return err
+		}
+		var prevRapoo *rapoo.Settings
+		if prev != nil {
+			s := rapooSettings(*prev)
+			prevRapoo = &s
+		}
+		return rapoo.ApplySettingsDiff(d.hid.r, prevRapoo, rapooSettings(next))
+	}
+	return (WindowsHardware{}).Apply(d, next)
+}
+
 func (WindowsHardware) Battery(d Device) (*int, *bool) {
 	var p int
 	var ch, ok bool

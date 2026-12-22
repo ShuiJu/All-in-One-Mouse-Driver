@@ -19,10 +19,10 @@ var uiPages = [...]uiPage{
 	{"home", "nav:home", "设备总览", "home"},
 	{"performance", "nav:performance", "性能调校", "perf"},
 	{"parameters", "nav:parameters", "高级参数", "tune"},
-	{"rt", "nav:rt", "按键触发", "tune"},
 	{"profiles", "nav:profiles", "配置与联动", "profiles"},
 	{"overview", "nav:overview", "设备信息", "info"},
 	{"settings", "nav:settings", "系统设置", "settings"},
+	{"rt", "nav:rt", "按键触发", "bolt"},
 }
 
 // Text derived from the model is refreshed with the hit tree. Pointer-only
@@ -33,6 +33,7 @@ type uiSceneText struct {
 	deviceTitle                   string
 	uiDeviceSceneText
 	headset                    uiHeadsetSceneText
+	rapoo                      uiRapooSceneText
 	lodTrigger                 string
 	sleepDuration              string
 	programCount               string
@@ -161,8 +162,14 @@ func (u *nativeUI) paintShell() {
 	u.grad(17, 22, 42, 42, 12, uiAccentTop, uiAccentBottom)
 	u.icon("mouse", 26, 31, 24, uiText)
 	u.label("Mouse Hub", 71, 22, 142, 42, 19, uiBold, uiText, 0)
-	for i, page := range uiPages[:len(uiPages)-1] {
-		u.navItem(page.id, page.hitID, page.titleForBrand(u.brand), page.icon, 96+i*48, 42)
+	navY := 96
+	for _, idx := range [...]int{0, 1, 2, 6, 3, 4} {
+		page := uiPages[idx]
+		if page.id == "rt" && !u.navEnabled("rt") {
+			continue
+		}
+		u.navItem(page.id, page.hitID, page.titleForBrand(u.brand), page.icon, navY, 42)
+		navY += 48
 	}
 
 	const activeID = "nav:active-profile"
@@ -182,7 +189,7 @@ func (u *nativeUI) paintShell() {
 	u.label(status, 42, 615, 158, 23, 12, 600, color, 0)
 	u.label(u.text.activeProfile, 26, 640, 175, 24, 14, 600, uiText, 0)
 	u.rectFill(14, 688, 200, 1, uiDivider)
-	page := uiPages[len(uiPages)-1]
+	page := uiPages[5]
 	u.navItem(page.id, page.hitID, page.title, page.icon, 698, 40)
 	if u.building && !u.busy {
 		u.hit("nav:quit", 14, 746, 200, 38, u.quit)

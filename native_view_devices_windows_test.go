@@ -148,6 +148,19 @@ func TestRapooChargingAtConstantBatteryLevel(t *testing.T) {
 			t.Fatalf("want %s, got %q / %q / %q", tc.card, u.text.batteryPercent, u.text.batteryCharge, u.text.devices[0].battery)
 		}
 	}
+	if _, color := deviceBrandVisual("rapoo"); color != 0xA855F7 {
+		t.Fatalf("rapoo brand color = %#x, want 0xA855F7", color)
+	}
+	d.Applied = &hub.Parameters{Mode: "balanced", Poll: 1000, Sleep: 120}
+	u.layout()
+	if got, want := u.text.homeSummary, ([3]string{"均衡模式", "1000 Hz", "休眠 2 分钟"}); got != want {
+		t.Fatalf("rapoo summary = %q, want %q", got, want)
+	}
+	d.Applied.Sleep = 0
+	u.layout()
+	if got, want := u.text.homeSummary, ([3]string{"均衡模式", "1000 Hz", "休眠 关闭"}); got != want {
+		t.Fatalf("rapoo off-sleep summary = %q, want %q", got, want)
+	}
 }
 
 func TestOverviewDeviceDetailsAndRenameControl(t *testing.T) {

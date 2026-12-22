@@ -299,8 +299,10 @@ func nativeWndProc(hwnd, msg, wp, lp uintptr) uintptr {
 	switch msg {
 	case wmActivateApp:
 		if wp != 0 {
+			u.engine.SetForeground(true)
 			u.engine.RefreshDevices()
 		} else {
+			u.engine.SetForeground(false)
 			u.cancelDrag()
 		}
 	case wmInput:
@@ -668,7 +670,11 @@ func (u *nativeUI) show() {
 	u.resumeCanvas()
 	u.layout()
 	winShow.Call(u.hwnd, swRestore)
-	user32.NewProc("SetForegroundWindow").Call(u.hwnd)
+	if r, _, _ := user32.NewProc("SetForegroundWindow").Call(u.hwnd); r != 0 {
+		u.engine.SetForeground(true)
+	} else if fg, _, _ := user32.NewProc("GetForegroundWindow").Call(); fg == u.hwnd {
+		u.engine.SetForeground(true)
+	}
 }
 
 func (u *nativeUI) hide() {
@@ -681,6 +687,7 @@ func (u *nativeUI) suspendCanvas() {
 		u.parkInvalidEdits()
 	}
 	u.visible = false
+	u.engine.SetForeground(false)
 	u.engine.SetVisible(false)
 	u.cancelDrag()
 	u.menuID, u.hoverID, u.pointerInside = "", "", false

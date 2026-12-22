@@ -37,6 +37,7 @@ type Engine struct {
 	conflicts         func() map[string]bool
 	wake              chan struct{}
 	visible           atomic.Bool
+	foregroundActive  atomic.Bool
 	visibilityChanged chan struct{}
 	changed           func()
 	// An empty profile means no foreground capture is armed; guarded by mu.
@@ -90,6 +91,10 @@ type settingsReader interface {
 
 type identityRefresher interface {
 	RefreshIdentity(Device) Device
+}
+
+type diffApplier interface {
+	ApplyDiff(d Device, prev *Parameters, next Parameters) error
 }
 
 type Counters struct{ DeviceScans, Writes, BatteryQueries uint64 }
@@ -240,7 +245,14 @@ func (e *Engine) NotifyMouseActivity(path, containerID string) bool {
 // The callback should return quickly (for example, by posting a message).
 func (e *Engine) SetNotify(fn func()) { e.changed = fn }
 func (e *Engine) SetVisible(v bool) {
-	if e.visible.Swap(v) == v {
+	changed := e.visible.Swap(v) != v
+	if !v && e.foregroundActive.Swap(false) {
+		changed = true
+	}
+	if !v {
+		e.stopActiveBatteryWatches()
+	}
+	if !changed {
 		return
 	}
 	// Let Run cancel its timer on hide without treating hide as a device event.
@@ -251,6 +263,33 @@ func (e *Engine) SetVisible(v bool) {
 	if v {
 		e.Wake()
 	}
+}
+
+// SetForeground controls whether Mouse Hub is the active foreground window.
+// Only while foreground is active may the engine poll battery levels, run the
+// periodic MOONDROP headset refresh, or keep Rapoo WatchBattery listeners open.
+func (e *Engine) SetForeground(fg bool) {
+	if e.foregroundActive.Swap(fg) == fg {
+		return
+	}
+	if !fg {
+		e.stopActiveBatteryWatches()
+	}
+	select {
+	case e.visibilityChanged <- struct{}{}:
+	default:
+	}
+	if fg {
+		e.Wake()
+	}
+}
+
+func (e *Engine) stopActiveBatteryWatches() {
+	e.mu.Lock()
+	if e.reports != nil {
+		e.reports.stopAll()
+	}
+	e.mu.Unlock()
 }
 func (e *Engine) DevicesChanged() {
 	e.scanRequested.Store(true)
@@ -465,7 +504,7 @@ func (e *Engine) run(ctx context.Context, refreshInterval time.Duration) {
 				capture = captureTimer.C
 			}
 		}
-		if !e.visible.Load() || !e.hasHeadset() {
+		if !e.foregroundActive.Load() || !e.hasHeadset() {
 			stopRefresh()
 		} else if refreshTimer == nil {
 			refreshTimer = time.NewTimer(refreshInterval)
@@ -484,6 +523,9 @@ func (e *Engine) run(ctx context.Context, refreshInterval time.Duration) {
 		case <-capture:
 		case <-e.visibilityChanged:
 			stopRefresh()
+			if !e.foregroundActive.Load() {
+				e.stopActiveBatteryWatches()
+			}
 			doStep = false
 		case <-refresh:
 			stopRefresh()
@@ -501,22 +543,24 @@ func (e *Engine) step(force bool) {
 func (e *Engine) stepWithRefresh(force, periodic bool) bool {
 	e.io.Lock()
 	defer e.io.Unlock()
-	// The timer may expire while hiding the window or while waiting for an
-	// in-flight operation. Do not turn that stale tick into a foreground wake.
-	if periodic && (!e.visible.Load() || !e.hasHeadset()) {
-		return false
+	// The timer may expire while deactivating/hiding the window or while waiting
+	// for an in-flight operation. Do not turn that stale tick into a device probe.
+	if periodic {
+		if !e.foregroundActive.Load() || !e.hasHeadset() {
+			return false
+		}
+		if e.hasScanned && !force && !e.scanRequested.Load() && !e.statusRefreshRequested.Load() {
+			return e.refreshHeadsetsPeriodic()
+		}
 	}
 	proc, fgErr := e.foreground()
 	conflict := e.conflicts()
-	if periodic && !e.visible.Load() {
-		return false
-	}
 	e.mu.Lock()
 	requested := e.scanRequested.Swap(false)
 	removedPaths := e.removedPaths
 	e.removedPaths = nil
 	e.mu.Unlock()
-	statusRefresh := e.statusRefreshRequested.Swap(false) || periodic
+	statusRefresh := e.statusRefreshRequested.Swap(false)
 	firstScan := !e.hasScanned
 	scanNow := force || firstScan || requested || statusRefresh
 	var scanned []Device
@@ -722,13 +766,12 @@ func (e *Engine) stepWithRefresh(force, periodic bool) bool {
 				continue
 			}
 		}
-		pollBattery := headsetRecovered && d.Battery == nil
-		if !headset && (scanNow || activity) {
-			batteryInterval := 5 * time.Minute
-			if e.visible.Load() {
-				batteryInterval = time.Minute
+		pollBattery := false
+		if e.foregroundActive.Load() {
+			pollBattery = headsetRecovered && d.Battery == nil
+			if !headset && (scanNow || activity) {
+				pollBattery = statusRefresh || activity || time.Since(e.batteryAt[id]) >= time.Minute
 			}
-			pollBattery = statusRefresh || activity || time.Since(e.batteryAt[id]) >= batteryInterval
 		}
 		if pollBattery {
 			if battery, charging := e.hw.Battery(*d); battery != nil {
@@ -766,15 +809,22 @@ func (e *Engine) stepWithRefresh(force, periodic bool) bool {
 			cached, ok := e.last[id]
 			if activity || headsetBecameAvailable || !ok || !sameParameters(d.Brand, cached.want, p) || (cached.driftProfile != "" && cached.driftProfile != kind) {
 				e.writes.Add(1)
-				if err := e.hw.Apply(*d, p); err != nil {
+				var applyErr error
+				if da, isDiff := e.hw.(diffApplier); isDiff && ok && cached.driftProfile == "" && !activity && !headsetBecameAvailable && !initialized && !force {
+					prev := cached.want
+					applyErr = da.ApplyDiff(*d, &prev, p)
+				} else {
+					applyErr = e.hw.Apply(*d, p)
+				}
+				if applyErr != nil {
 					nextTargets[id] = true
 					applyFailed = true
-					failure := "应用失败：" + err.Error()
+					failure := "应用失败：" + applyErr.Error()
 					d.Status = failure
 					d.Applied = nil
 					delete(e.last, id)
 					if headset {
-						if errors.Is(err, moondrop.ErrHeadsetOffline) {
+						if errors.Is(applyErr, moondrop.ErrHeadsetOffline) {
 							markOffline()
 						} else {
 							e.headsetProbeAt[id] = time.Now()
@@ -855,13 +905,133 @@ func (e *Engine) stepWithRefresh(force, periodic bool) bool {
 		}
 	}
 	e.state.Devices = devices
-	if e.reports != nil && (scanNow || rapooConflictChanged || e.reports.active == nil) {
-		e.reports.reconcile(devices, present, conflict["rapoo"])
+	rapooWatchBlocked := conflict["rapoo"] || !e.foregroundActive.Load()
+	if e.reports != nil && (scanNow || rapooConflictChanged || e.reports.active == nil || e.reports.blocked != rapooWatchBlocked) {
+		e.reports.reconcile(devices, present, rapooWatchBlocked)
 	}
 	e.recoveryTargets = nextTargets
 	e.emptyFailedScan = discoverErr != nil && len(devices) == 0 && auto
 	e.updateMouseRecoveryLocked()
 	e.publishLocked()
+	return true
+}
+
+// refreshHeadsetsPeriodic refreshes only MOONDROP headsets while Mouse Hub is
+// in the foreground. It never runs Discover or touches any mouse device.
+func (e *Engine) refreshHeadsetsPeriodic() bool {
+	if !e.foregroundActive.Load() || !e.hasHeadset() {
+		return false
+	}
+	refresher, ok := e.hw.(identityRefresher)
+	if !ok {
+		return false
+	}
+	conflict := e.conflicts()
+	if !e.foregroundActive.Load() || conflict["moondrop"] {
+		return false
+	}
+	type target struct {
+		id  string
+		dev Device
+	}
+	e.mu.Lock()
+	var targets []target
+	for i := range e.state.Devices {
+		d := e.state.Devices[i]
+		if d.Brand == "moondrop" {
+			targets = append(targets, target{id: d.ID, dev: d})
+		}
+	}
+	e.mu.Unlock()
+	if len(targets) == 0 {
+		return false
+	}
+	type result struct {
+		id      string
+		updated Device
+	}
+	results := make([]result, 0, len(targets))
+	for _, tgt := range targets {
+		if !e.foregroundActive.Load() {
+			return false
+		}
+		probe := tgt.dev
+		probe.Battery, probe.Charging, probe.Applied = nil, nil, nil
+		results = append(results, result{id: tgt.id, updated: refresher.RefreshIdentity(probe)})
+	}
+	if !e.foregroundActive.Load() {
+		return false
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if !e.foregroundActive.Load() || e.state.Conflicts["moondrop"] {
+		return false
+	}
+	byID := make(map[string]Device, len(results))
+	for _, r := range results {
+		byID[r.id] = r.updated
+	}
+	auto := e.state.Config.AutoEnabled
+	updatedAny := false
+	needWake := false
+	for i := range e.state.Devices {
+		d := &e.state.Devices[i]
+		if d.Brand != "moondrop" {
+			continue
+		}
+		fresh, found := byID[d.ID]
+		if !found {
+			continue
+		}
+		old := *d
+		updatedAny = true
+		d.MousePID = fresh.MousePID
+		d.MouseModel = fresh.MouseModel
+		d.IdentityStatus = fresh.IdentityStatus
+		d.IdentityCode = fresh.IdentityCode
+		d.IdentitySource = fresh.IdentitySource
+		d.Firmware = fresh.Firmware
+		d.MicENCSupported = fresh.MicENCSupported
+		d.MicGainSupported = fresh.MicGainSupported
+		if headsetOffline(fresh) {
+			e.headsetProbeAt[d.ID] = time.Now()
+			e.markDeviceOffline(d)
+			if auto {
+				e.recoveryTargets[d.ID] = true
+			}
+			continue
+		}
+		d.Battery, d.Charging = fresh.Battery, fresh.Charging
+		if fresh.Applied != nil {
+			actual := *fresh.Applied
+			confirmOnline(d, true)
+			d.Applied = &actual
+			if auto {
+				if cached, ok := e.last[d.ID]; ok {
+					cached.driftProfile = ""
+					if !matchesParameters(d.Brand, actual, cached.want) {
+						cached.driftProfile = d.Profile
+					}
+					e.last[d.ID] = cached
+				}
+			}
+		} else {
+			confirmOnline(d, true)
+		}
+		if headsetOffline(old) || (auto && e.recoveryTargets[d.ID]) {
+			d.Status = "在线"
+			e.headsetProbeAt[d.ID] = time.Now()
+			needWake = true
+		}
+	}
+	if !updatedAny {
+		return false
+	}
+	e.updateMouseRecoveryLocked()
+	e.publishLocked()
+	if needWake {
+		e.Wake()
+	}
 	return true
 }
 

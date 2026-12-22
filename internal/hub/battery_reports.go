@@ -28,12 +28,13 @@ type batteryUpdate struct {
 	charging *bool
 }
 
-// Engine.mu guards active. Readers only send to Run, never touch engine state
-// or call Wake: an input report must not cause another configuration step.
+// Engine.mu guards active and blocked. Readers only send to Run, never touch
+// engine state or call Wake: an input report must not cause another step.
 type batteryReports struct {
 	ctx     context.Context
 	source  batteryWatcher
 	active  map[string]*batteryWatch
+	blocked bool
 	updates chan batteryUpdate
 	readers sync.WaitGroup
 }
@@ -74,7 +75,16 @@ func (r *batteryReports) removed(path, container string) {
 	}
 }
 
+func (r *batteryReports) stopAll() {
+	r.blocked = true
+	for id, w := range r.active {
+		w.cancel()
+		delete(r.active, id)
+	}
+}
+
 func (r *batteryReports) reconcile(devices []Device, present map[string]bool, blocked bool) {
+	r.blocked = blocked
 	for id, w := range r.active {
 		if blocked || !present[id] {
 			w.cancel()
@@ -127,7 +137,7 @@ func (e *Engine) acceptBattery(u batteryUpdate) bool {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	w := u.watch
-	if w.ctx.Err() != nil || e.reports.active[w.id] != w || e.state.Conflicts["rapoo"] {
+	if w.ctx.Err() != nil || !e.foregroundActive.Load() || e.reports == nil || e.reports.active[w.id] != w || e.state.Conflicts["rapoo"] {
 		return false
 	}
 	for i := range e.state.Devices {

@@ -42,8 +42,10 @@ func TestBatteryReportsAreReceiverScopedAndPassive(t *testing.T) {
 	e.foreground = func() (string, error) { steps++; return "notepad.exe", nil }
 	notified := make(chan State, 16)
 	e.SetNotify(func() { notified <- e.Snapshot() })
+	e.SetVisible(true)
+	e.SetForeground(true)
 	select {
-	case <-e.wake: // setup's config update
+	case <-e.wake: // setup's config update and SetVisible/SetForeground
 	default:
 	}
 	ctx, cancel := context.WithCancel(context.Background())

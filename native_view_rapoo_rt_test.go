@@ -8,7 +8,7 @@ import (
 	"mousehub/internal/rapoo"
 )
 
-func rapooRTFixture(t *testing.T, tab string) (*nativeUI, hub.Device) {
+func rapooRTFixture(t testing.TB, tab string) (*nativeUI, hub.Device) {
 	t.Helper()
 	u := uiFixture("rt", "rapoo")
 	devices, err := (readOnlyHardware{allBrands: true}).Discover()
@@ -77,12 +77,17 @@ func TestRapooRTTravelAndRapidDrafts(t *testing.T) {
 		t.Fatalf("travel edit = %+v", p.RapooRT)
 	}
 	clickTuningControl(t, u, "rtTab:rapid")
-	clickTuningControl(t, u, "rt:leftRT:off")
+	clickTuningControl(t, u, "rt:leftRT:toggle")
 	clickTuningControl(t, u, "rt:rightRT:level:9")
 	p = u.tuningParameters()
 	if p.RapooRT.RTLeft || !p.RapooRT.RTRight || p.RapooRT.RTLevelLeft != 2 || p.RapooRT.RTLevelRight != 9 ||
 		p.RapooRT.TriggerTravelLeft != 7 || p.RapooRT.TriggerTravelRight != 10 {
 		t.Fatalf("rapid trigger edit = %+v", p.RapooRT)
+	}
+	// Clicking a level while that side is off automatically enables RT and selects the level.
+	clickTuningControl(t, u, "rt:leftRT:level:5")
+	if p = u.tuningParameters(); !p.RapooRT.RTLeft || p.RapooRT.RTLevelLeft != 5 {
+		t.Fatalf("level click did not auto-enable left RT: %+v", p.RapooRT)
 	}
 	u.navigate("performance")
 	u.navigate("rt")

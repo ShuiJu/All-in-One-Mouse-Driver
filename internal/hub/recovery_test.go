@@ -14,6 +14,7 @@ func TestSleepingReceiversSkipHIDAndKeepBattery(t *testing.T) {
 	for _, brand := range []string{"lamzu", "vaxee", "endgame"} {
 		t.Run(brand, func(t *testing.T) {
 			e, base, _, _ := setup(t)
+			e.SetForeground(true)
 			base.devices = []Device{{ID: "receiver", Brand: brand, MouseModel: "known", IdentityStatus: IdentityCurrent}}
 			hw := &recoveryHardware{fakeHardware: base}
 			e.hw = hw
@@ -69,6 +70,7 @@ func TestStatusRefreshFailureQueuesReceiverRecovery(t *testing.T) {
 	for _, brand := range []string{"lamzu", "vaxee", "endgame"} {
 		t.Run(brand, func(t *testing.T) {
 			e, base, _, _ := setup(t)
+			e.SetForeground(true)
 			d := Device{ID: "receiver", Brand: brand, path: "test-path", MouseModel: "known", IdentityStatus: IdentityCurrent}
 			base.devices = []Device{d}
 			hw := &recoveryHardware{fakeHardware: base}
@@ -233,6 +235,7 @@ func (h *concurrentRecoveryHardware) ReadSettings(Device) (Parameters, error) {
 
 func TestConcurrentActivityRefreshUpdateAndSnapshot(t *testing.T) {
 	e, _, _, _ := setup(t)
+	e.SetForeground(true)
 	hw := &concurrentRecoveryHardware{}
 	e.hw = hw
 	e.step(false)

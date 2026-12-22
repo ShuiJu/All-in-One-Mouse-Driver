@@ -52,6 +52,7 @@ func testHeadset(id string, status string) Device {
 
 func TestHeadsetForegroundRecoveryIsRateLimitedPerDevice(t *testing.T) {
 	e, base, fg, _ := setup(t)
+	e.SetForeground(true)
 	a := testHeadset("headset-a", IdentityUnavailable)
 	b := testHeadset("headset-b", IdentityUnavailable)
 	base.devices = []Device{a, b}
@@ -108,6 +109,7 @@ func TestHeadsetForegroundRecoveryIsRateLimitedPerDevice(t *testing.T) {
 
 func TestHeadsetRecoveryRespectsConflictAndPause(t *testing.T) {
 	e, base, _, _ := setup(t)
+	e.SetForeground(true)
 	d := testHeadset("headset", IdentityUnavailable)
 	base.devices = []Device{d, {ID: "mouse", Brand: "lamzu", path: "mouse", IdentityStatus: IdentityUnavailable}}
 	conflict := true
@@ -205,9 +207,13 @@ func TestHeadsetOfflineApplyWaitsForAnotherEventAfterCooldown(t *testing.T) {
 }
 
 func TestHeadsetPeriodicRefreshRequiresVisibleWindowAndReceiver(t *testing.T) {
-	e, hw, _, _ := setup(t)
+	e, base, _, _ := setup(t)
+	hw := &headsetEngineHardware{fakeHardware: base, refreshes: map[string]int{}}
 	hw.devices = []Device{testHeadset("headset", IdentityCurrent)}
+	hw.refresh = func(d Device) Device { return testHeadset(d.ID, IdentityCurrent) }
+	e.hw = hw
 	e.SetVisible(true)
+	e.SetForeground(true)
 	select {
 	case <-e.wake:
 	default:
@@ -226,15 +232,23 @@ func TestHeadsetPeriodicRefreshRequiresVisibleWindowAndReceiver(t *testing.T) {
 	t.Cleanup(func() { cancel(); awaitEngineTestValue(t, done, "engine exit") })
 	_ = awaitEngineTestValue(t, notified, "initial scan")
 
-	// An engine notification alone could come from a coalesced wake rather
-	// than the periodic refresh. Wait for the second discovery to start.
+	// Periodic refresh must call RefreshIdentity on the headset without re-running Discover.
 	timeout := time.After(2 * time.Second)
-	for e.Counters().DeviceScans < 2 {
+	for {
+		e.mu.Lock()
+		refreshes := hw.refreshes["headset"]
+		e.mu.Unlock()
+		if refreshes >= 1 {
+			break
+		}
 		select {
 		case <-notified:
 		case <-timeout:
-			t.Fatal("visible headset did not trigger a periodic refresh")
+			t.Fatal("foreground headset did not trigger a periodic refresh")
 		}
+	}
+	if e.Counters().DeviceScans != 1 {
+		t.Fatalf("periodic headset refresh triggered Discover: scans=%d", e.Counters().DeviceScans)
 	}
 
 	checkIdle := func(why string) {
@@ -244,20 +258,27 @@ func TestHeadsetPeriodicRefreshRequiresVisibleWindowAndReceiver(t *testing.T) {
 		e.Wake()
 		_ = awaitEngineTestValue(t, notified, "visibility barrier")
 		e.io.Lock()
-		before := e.Counters().DeviceScans
+		beforeScans := e.Counters().DeviceScans
+		beforeRefreshes := hw.refreshes["headset"]
 		e.io.Unlock()
 		<-time.After(4 * interval)
-		if after := e.Counters().DeviceScans; after != before {
-			t.Fatalf("%s: device scans advanced %d → %d", why, before, after)
+		e.io.Lock()
+		afterRefreshes := hw.refreshes["headset"]
+		e.io.Unlock()
+		if afterScans := e.Counters().DeviceScans; afterScans != beforeScans || afterRefreshes != beforeRefreshes {
+			t.Fatalf("%s: scans %d→%d refreshes %d→%d", why, beforeScans, afterScans, beforeRefreshes, afterRefreshes)
 		}
 	}
+	e.SetForeground(false)
+	checkIdle("backgrounded visible headset triggered periodic refresh")
 	e.SetVisible(false)
-	checkIdle("hidden headset triggered periodic discovery")
+	checkIdle("hidden headset triggered periodic refresh")
 	e.io.Lock()
-	hw.devices = nil
+	base.devices = nil
 	e.io.Unlock()
 	e.DevicesChanged()
 	e.SetVisible(true)
+	e.SetForeground(true)
 	deadline := time.After(2 * time.Second)
 	for len(e.Snapshot().Devices) > 0 {
 		select {
@@ -266,32 +287,35 @@ func TestHeadsetPeriodicRefreshRequiresVisibleWindowAndReceiver(t *testing.T) {
 			t.Fatal("device removal was not observed")
 		}
 	}
-	checkIdle("visible window without a headset triggered periodic discovery")
+	checkIdle("foreground window without a headset triggered periodic refresh")
 }
 
 func TestHeadsetPeriodicTickSkipsScanIfWindowHidesDuringForegroundRead(t *testing.T) {
-	e, hw, _, _ := setup(t)
-	hw.devices = []Device{testHeadset("headset", IdentityCurrent)}
-	e.SetVisible(true)
-	e.step(false)
+	e, base, _, _ := setup(t)
 	started, release := make(chan struct{}), make(chan struct{})
-	e.foreground = func() (string, error) {
+	hw := &headsetEngineHardware{fakeHardware: base, refreshes: map[string]int{}}
+	hw.devices = []Device{testHeadset("headset", IdentityCurrent)}
+	hw.refresh = func(d Device) Device {
 		close(started)
 		<-release
-		return "notepad.exe", nil
+		return testHeadset(d.ID, IdentityCurrent)
 	}
+	e.hw = hw
+	e.SetVisible(true)
+	e.SetForeground(true)
+	e.step(false)
 	stepped := make(chan bool, 1)
 	go func() { stepped <- e.stepWithRefresh(false, true) }()
 	defer close(release)
-	awaitEngineTestValue(t, started, "foreground read for periodic refresh")
+	awaitEngineTestValue(t, started, "periodic headset refresh read")
 	e.SetVisible(false)
 	// Let the periodic step resume only after the hide notification.
 	select {
 	case release <- struct{}{}:
 	case <-time.After(2 * time.Second):
-		t.Fatal("timed out releasing foreground read")
+		t.Fatal("timed out releasing headset read")
 	}
 	if awaitEngineTestValue(t, stepped, "stale periodic refresh") || e.Counters().DeviceScans != 1 {
-		t.Fatal("a pending periodic tick scanned after hiding the window")
+		t.Fatal("a pending periodic tick committed or scanned after hiding the window")
 	}
 }

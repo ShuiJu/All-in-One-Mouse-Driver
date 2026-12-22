@@ -533,7 +533,47 @@ func BenchmarkObsidianViews(b *testing.B) {
 		bench(brand+"-parameters", "parameters", "", brand)
 	}
 	for _, page := range uiPages {
+		if page.id == "rt" {
+			continue
+		}
 		bench("moondrop-"+page.id, page.id, "", "moondrop")
 	}
 	bench("moondrop-mic-gain-popup-scrolled", "parameters", "micGain", "moondrop")
+	benchRapoo := func(name, view, tab string) {
+		b.Run(name, func(b *testing.B) {
+			for _, rebuild := range []bool{false, true} {
+				mode := "render"
+				if rebuild {
+					mode = "layout+render"
+				}
+				b.Run(mode, func(b *testing.B) {
+					runtime.LockOSThread()
+					defer runtime.UnlockOSThread()
+					u, _ := rapooRTFixture(b, tab)
+					u.view = view
+					if !u.canvas.ensure(0, u.width, u.height) {
+						b.Fatal("cannot allocate offscreen DIB")
+					}
+					defer u.fonts.destroy()
+					defer u.canvas.destroy()
+					defer releaseMouseImages()
+					u.layout()
+					u.renderFrame()
+					b.ReportAllocs()
+					for b.Loop() {
+						if rebuild {
+							u.layout()
+						}
+						u.renderFrame()
+					}
+				})
+			}
+		})
+	}
+	benchRapoo("rapoo-performance", "performance", "")
+	benchRapoo("rapoo-parameters", "parameters", "")
+	benchRapoo("rapoo-rt-travel", "rt", "travel")
+	benchRapoo("rapoo-rt-rapid", "rt", "rapid")
+	benchRapoo("rapoo-rt-vibration", "rt", "vibration")
+	benchRapoo("rapoo-rt-sound", "rt", "sound")
 }

@@ -6,20 +6,20 @@
 
 ## 一、 V0.2.4 自动测试与性能基准
 
-- **静态检查与自动测试**：`go vet ./...` 与 `go test -count=1 ./...` 均通过（`TestLiveIdentity` 默认跳过）。覆盖鼠标休眠恢复与同型号接收器隔离、OP1w 无线握手与改速读回、MOONDROP 离线短路与前台恢复、HID 读回与模拟写入校验、并发快照、品牌独立绑定、DPI 裁剪和原生 `EDIT` 草稿校验。
-- **渲染基准**：Windows amd64、Intel Core Ultra 9 290HX Plus，逻辑画布 1280×800。Phase 3 运行 `go test -run='^$' -bench=BenchmarkObsidianViews -benchmem .`，六页、滚动下拉及四品牌画面共 19 个 `/render` 子基准均为 **`0 B/op`、`0 allocs/op`**；该结论不含布局阶段。
-- **隔离 UI 验证**：`tools/capture-qa.ps1 -ExePath .\build\MouseHub.V0.2.4.exe` 生成 21 张实窗截图，覆盖六页、下拉与滚动、4000 Hz 限制态和四品牌画面，含 MOONDROP 增益下拉和配置下拉。`build/qa-phase3/05-settings.png` 的「关于应用」显示 `V0.2.4`。此模式使用模拟设备，不访问实机硬件。
+- **静态检查与自动测试**：`go vet ./...` 与 `go test -count=1 ./...` 均通过（`TestLiveIdentity` 默认跳过）。覆盖鼠标休眠恢复与同型号接收器隔离、OP1w 无线握手与改速读回、MOONDROP 离线短路与前台恢复、严格前台同步策略并发单测（可见但非前台零轮询/零定时器/零监听、前台 45 秒周期刷新仅限耳机且隔离鼠标、前后台高频切换无 `WatchBattery` 泄漏）、雷柏 VT2 RT 增量射频差异下发单测（RT 未变时零 RT 读写、单字段仅触达对应地址、同模式名切回报率仍校验目标槽位、基线为空全量核对）、HID 读回与模拟写入校验、并发快照、品牌独立绑定、DPI 裁剪和原生 `EDIT` 草稿校验。
+- **渲染基准**：Windows amd64、Intel Core Ultra 9 290HX Plus，逻辑画布 1280×800。运行 `go test -run='^$' -bench=BenchmarkObsidianViews -benchmem .`，六页、`"rt"` 页、滚动下拉及全品牌（含雷柏 `rapoo-performance`、`rapoo-parameters`、`rapoo-rt-travel`、`rapoo-rt-rapid`、`rapoo-rt-vibration`、`rapoo-rt-sound`）共 **26 个** `/render` 子基准均为 **`0 B/op`、`0 allocs/op`**；该结论不含布局阶段。
+- **隔离 UI 验证**：使用临时构建的 `build/MouseHub-qa-check.exe`（不覆盖正在运行的 `build/MouseHub.exe`，抓图完成后删除）运行 `tools/capture-qa.ps1` 生成 **29 张**实窗截图，覆盖六页、下拉与滚动、4000 Hz 限制态、五品牌画面（含 MOONDROP 增益/配置下拉、雷柏 VT3s 参数页及 VT2 RT 首页/性能/参数与四个「按键触发」子页）。此模式使用模拟设备，不访问实机硬件。
 - **托盘空闲采样**：同一 V0.2.4 QA 进程从配置页可见到收进托盘。CPU 百分比以单个逻辑核心为基准，资源值取各区间结束时的读数；原始数据见本地 `build/qa-phase3/idle-metrics.json`。
 
   | 指标 | 配置页可见 | 收进托盘 |
   |---|---:|---:|
-  | 采样时长 | 5.010 秒 | 5.017 秒 |
-  | CPU 时间增量 | 15.625 ms（0.312%） | 0 ms（0%） |
-  | 工作集 | 59.04 MiB | 50.25 MiB |
-  | 私有内存 | 75.55 MiB | 66.74 MiB |
-  | 进程句柄数 | 475 | 475 |
-  | GDI 对象数 | 82 | 53 |
-  | USER 对象数 | 49 | 47 |
+  | 采样时长 | 5.010 秒 | 5.011 秒 |
+  | CPU 时间增量 | 0 ms（0%） | 0 ms（0%） |
+  | 工作集 | 53.25 MiB | 44.50 MiB |
+  | 私有内存 | 78.65 MiB | 69.82 MiB |
+  | 进程句柄数 | 309 | 309 |
+  | GDI 对象数 | 47 | 16 |
+  | USER 对象数 | 21 | 19 |
   | `EDIT` 子窗口数 | 2 | 0 |
 
 ---

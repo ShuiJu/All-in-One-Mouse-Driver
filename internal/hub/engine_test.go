@@ -391,6 +391,7 @@ func TestManualOnlySelectedDeviceAndPause(t *testing.T) {
 }
 func TestBatteryCaching(t *testing.T) {
 	e, hw, _, _ := setup(t)
+	e.SetForeground(true)
 	e.Tick()
 	e.Tick()
 	if hw.batteries != 3 {
@@ -411,6 +412,7 @@ func TestForegroundEventDoesNotPollBattery(t *testing.T) {
 }
 func TestSnapshotAndUpdateIsolation(t *testing.T) {
 	e, _, _, _ := setup(t)
+	e.SetForeground(true)
 	e.Tick()
 	c := e.Snapshot().Config
 	c.DeviceNames["l1"] = "my mouse"

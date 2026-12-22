@@ -111,23 +111,35 @@ func readRT(display string, l *rtLayout, command exchange) (RTSettings, error) {
 	return r, nil
 }
 
-func applyRT(display string, l *rtLayout, command exchange, r RTSettings) error {
+func applyRTDiff(display string, l *rtLayout, command exchange, prev *RTSettings, r RTSettings) error {
 	if err := r.Validate(); err != nil {
 		return fmt.Errorf("%s %w", display, err)
+	}
+	hasPrev := prev != nil && prev.Set
+	if hasPrev && *prev == r {
+		return nil
+	}
+	var old RTSettings
+	if hasPrev {
+		old = *prev
 	}
 	write := func(b block, value int) error { return b.update(command, display, 0, byte(value)) }
 	for _, item := range []struct {
 		block block
 		value int
+		prev  int
 	}{
-		{l.feedbackType, r.FeedbackType},
-		{l.leftTravel, r.TriggerTravelLeft}, {l.rightTravel, r.TriggerTravelRight},
-		{l.leftRTLevel, r.RTLevelLeft}, {l.rightRTLevel, r.RTLevelRight},
-		{l.leftVibrationPress, r.VibrationPressLeft}, {l.leftVibrationRelease, r.VibrationReleaseLeft},
-		{l.rightVibrationPress, r.VibrationPressRight}, {l.rightVibrationRelease, r.VibrationReleaseRight},
-		{l.leftBeepPress, r.BeepPressLeft}, {l.leftBeepRelease, r.BeepReleaseLeft}, {l.leftBeepVolume, r.BeepVolumeLeft},
-		{l.rightBeepPress, r.BeepPressRight}, {l.rightBeepRelease, r.BeepReleaseRight}, {l.rightBeepVolume, r.BeepVolumeRight},
+		{l.feedbackType, r.FeedbackType, old.FeedbackType},
+		{l.leftTravel, r.TriggerTravelLeft, old.TriggerTravelLeft}, {l.rightTravel, r.TriggerTravelRight, old.TriggerTravelRight},
+		{l.leftRTLevel, r.RTLevelLeft, old.RTLevelLeft}, {l.rightRTLevel, r.RTLevelRight, old.RTLevelRight},
+		{l.leftVibrationPress, r.VibrationPressLeft, old.VibrationPressLeft}, {l.leftVibrationRelease, r.VibrationReleaseLeft, old.VibrationReleaseLeft},
+		{l.rightVibrationPress, r.VibrationPressRight, old.VibrationPressRight}, {l.rightVibrationRelease, r.VibrationReleaseRight, old.VibrationReleaseRight},
+		{l.leftBeepPress, r.BeepPressLeft, old.BeepPressLeft}, {l.leftBeepRelease, r.BeepReleaseLeft, old.BeepReleaseLeft}, {l.leftBeepVolume, r.BeepVolumeLeft, old.BeepVolumeLeft},
+		{l.rightBeepPress, r.BeepPressRight, old.BeepPressRight}, {l.rightBeepRelease, r.BeepReleaseRight, old.BeepReleaseRight}, {l.rightBeepVolume, r.BeepVolumeRight, old.BeepVolumeRight},
 	} {
+		if hasPrev && item.prev == item.value {
+			continue
+		}
 		if err := write(item.block, item.value); err != nil {
 			return err
 		}
@@ -136,7 +148,11 @@ func applyRT(display string, l *rtLayout, command exchange, r RTSettings) error 
 	for _, item := range []struct {
 		block block
 		value bool
-	}{{l.leftRT, r.RTLeft}, {l.rightRT, r.RTRight}} {
+		prev  bool
+	}{{l.leftRT, r.RTLeft, old.RTLeft}, {l.rightRT, r.RTRight, old.RTRight}} {
+		if hasPrev && item.prev == item.value {
+			continue
+		}
 		value := 0
 		if item.value {
 			value = 1

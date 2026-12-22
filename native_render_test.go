@@ -582,7 +582,7 @@ func TestCanvasBatteryIconStates(t *testing.T) {
 }
 
 var renderIconNames = [...]string{
-	"home", "perf", "tune", "profiles", "info", "settings",
+	"home", "perf", "tune", "bolt", "profiles", "info", "settings",
 	"chevron-left", "chevron-right", "chevron-down", "plus", "close", "check",
 	"copy", "trash", "arrow-up-right", "grip", "power", "mouse", "headset", "download", "target",
 }

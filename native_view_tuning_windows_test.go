@@ -126,8 +126,11 @@ func TestRapooTuningSelectsCompatibleModeWhenRateChanges(t *testing.T) {
 		t.Fatalf("250 Hz did not retain the compatible mode: %+v", p)
 	}
 	u.navigate("parameters")
-	clickTuningControl(t, u, "motionSync:on")
-	clickTuningControl(t, u, "motionSync:off")
+	clickTuningControl(t, u, "motionSync")
+	if p := u.tuningParameters(); !p.MotionSyncSet || !p.MotionSync {
+		t.Fatalf("motion sync toggle did not turn on: %+v", p)
+	}
+	clickTuningControl(t, u, "motionSync")
 	clickTuningControl(t, u, "lod:tick:20")
 	if p := u.tuningParameters(); !p.MotionSyncSet || p.MotionSync || p.LOD != 20 {
 		t.Fatalf("explicit sync off and 2.0 mm were not kept: %+v", p)

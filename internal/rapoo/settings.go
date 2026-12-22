@@ -205,9 +205,18 @@ func readSettings(m modelKind, l layout, command exchange, modeBank *ModeBank) (
 }
 
 func applySettings(m modelKind, l layout, command exchange, s Settings) error {
+	return applySettingsDiff(m, l, command, nil, s)
+}
+
+func applySettingsDiff(m modelKind, l layout, command exchange, prev *Settings, s Settings) error {
+	if prev != nil && *prev == s {
+		return nil
+	}
 	if s.Poll != 0 {
 		i := rateIndex(s.Poll)
-		if s.Mode != "" {
+		// Modes are stored per polling rate, so recheck the target rate's mode
+		// slot whenever either Poll or Mode changed relative to prev.
+		if s.Mode != "" && (prev == nil || prev.Poll != s.Poll || prev.Mode != s.Mode) {
 			for code, name := range modes {
 				if name == s.Mode {
 					if err := l.modes.update(command, m.display, i, byte(code)); err != nil {
@@ -217,16 +226,18 @@ func applySettings(m modelKind, l layout, command exchange, s Settings) error {
 				}
 			}
 		}
-		if err := l.poll.update(command, m.display, 0, rates[i].wire); err != nil {
-			return err
+		if prev == nil || prev.Poll != s.Poll {
+			if err := l.poll.update(command, m.display, 0, rates[i].wire); err != nil {
+				return err
+			}
 		}
 	}
-	if s.LOD != 0 {
+	if s.LOD != 0 && (prev == nil || prev.LOD != s.LOD) {
 		if err := l.lod.update(command, m.display, 0, byte(s.LOD-m.minLOD+1)); err != nil {
 			return err
 		}
 	}
-	if s.MotionSyncSet {
+	if s.MotionSyncSet && (prev == nil || !prev.MotionSyncSet || prev.MotionSync != s.MotionSync) {
 		var value byte
 		if s.MotionSync {
 			value = 1
@@ -235,10 +246,12 @@ func applySettings(m modelKind, l layout, command exchange, s Settings) error {
 			return err
 		}
 	}
-	if err := applySleep(m.display, l.sleep, command, s.Sleep); err != nil {
-		return err
+	if prev == nil || prev.Sleep != s.Sleep {
+		if err := applySleep(m.display, l.sleep, command, s.Sleep); err != nil {
+			return err
+		}
 	}
-	if s.RFPower != "" {
+	if s.RFPower != "" && (prev == nil || prev.RFPower != s.RFPower) {
 		var value byte
 		if s.RFPower == RFPowerFull {
 			value = 1
@@ -251,12 +264,16 @@ func applySettings(m modelKind, l layout, command exchange, s Settings) error {
 		if l.rt == nil {
 			return fmt.Errorf("%s 不支持按键触发设置", m.display)
 		}
-		if err := applyRT(m.display, l.rt, command, s.RT); err != nil {
+		var prevRT *RTSettings
+		if prev != nil && prev.RT.Set {
+			prevRT = &prev.RT
+		}
+		if err := applyRTDiff(m.display, l.rt, command, prevRT, s.RT); err != nil {
 			return err
 		}
 	}
 	// Change the protocol last so a link transition cannot interrupt other writes.
-	if s.RadioProtocol != "" {
+	if s.RadioProtocol != "" && (prev == nil || prev.RadioProtocol != s.RadioProtocol) {
 		var value byte
 		if s.RadioProtocol == RadioProtocolInitial {
 			value = initialProtocolCode

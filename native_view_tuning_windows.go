@@ -243,6 +243,21 @@ func tuningSummaryText(brand string, p hub.Parameters) []string {
 	if brand == "endgame" {
 		return strings.Split(endgameSummary(p), " · ")
 	}
+	if brand == "rapoo" {
+		modeName := deviceModeText(brand, p.Mode)
+		hz := "—"
+		for _, r := range rapooRates {
+			if r.hz == p.Poll {
+				hz = r.label
+				break
+			}
+		}
+		sync := "移动同步 关"
+		if p.MotionSync {
+			sync = "移动同步 开"
+		}
+		return []string{modeName, hz, sync, "休眠 " + rapooSleepShortText(p.Sleep)}
+	}
 	modeName := "未指定"
 	for _, option := range tuningModes(brand) {
 		if p.Mode == option.id {
