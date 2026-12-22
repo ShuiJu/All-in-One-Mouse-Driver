@@ -101,8 +101,8 @@ func TestHomeSameModelDevicesUseShortIDSuffix(t *testing.T) {
 func TestHomeDeviceSummaryUsesAppliedParameters(t *testing.T) {
 	u := uiFixture("home", "lamzu")
 	d := &u.state.Devices[0]
-	percent := 100
-	d.Battery, d.Charging = &percent, true
+	percent, charging := 100, true
+	d.Battery, d.Charging = &percent, &charging
 	d.Applied = &hub.Parameters{Mode: "20000fps", Poll: 8000, MotionSync: true}
 	u.layout()
 	if got, want := u.text.homeSummary, ([3]string{"20,000 FPS", "8000 Hz", "移动同步 开"}); got != want {
@@ -114,7 +114,7 @@ func TestHomeDeviceSummaryUsesAppliedParameters(t *testing.T) {
 	if got := u.text.devices[0].battery; got != "100% · 充电中" {
 		t.Errorf("mini card battery = %q; want charging status", got)
 	}
-	d.Applied.MotionSync, d.Charging = false, false
+	d.Applied.MotionSync, charging = false, false
 	u.layout()
 	if got := u.text.homeSummary[2]; got != "移动同步 关" {
 		t.Errorf("Motion Sync toggle = %q; want 移动同步 关", got)
@@ -126,6 +126,27 @@ func TestHomeDeviceSummaryUsesAppliedParameters(t *testing.T) {
 	u.layout()
 	if got, want := u.text.homeSummary, ([3]string{"—", "—", "移动同步 —"}); got != want {
 		t.Errorf("offline summary exposed old parameters: %q; want %q", got, want)
+	}
+}
+
+func TestRapooChargingAtConstantBatteryLevel(t *testing.T) {
+	u := uiFixture("home", "rapoo")
+	d := &u.state.Devices[0]
+	percent, on, off := 100, true, false
+	d.Battery = &percent
+	for _, tc := range []struct {
+		charging   *bool
+		card, mini string
+	}{
+		{&on, "充电中", "100% · 充电中"},
+		{&off, "未充电", "100%"},
+		{nil, "2.4G 无线", "100%"},
+	} {
+		d.Charging = tc.charging
+		u.layout()
+		if u.text.batteryPercent != "100%" || u.text.batteryCharge != tc.card || u.text.devices[0].battery != tc.mini {
+			t.Fatalf("want %s, got %q / %q / %q", tc.card, u.text.batteryPercent, u.text.batteryCharge, u.text.devices[0].battery)
+		}
 	}
 }
 

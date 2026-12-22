@@ -10,6 +10,7 @@ import (
 	"mousehub/internal/endgame"
 	"mousehub/internal/lamzu"
 	"mousehub/internal/moondrop"
+	"mousehub/internal/rapoo"
 	"mousehub/internal/vaxee"
 )
 
@@ -18,7 +19,7 @@ type Device struct {
 	Brand               string      `json:"brand"`
 	Name                string      `json:"name"`
 	Battery             *int        `json:"battery"`
-	Charging            bool        `json:"charging"`
+	Charging            *bool       `json:"charging"`
 	Status              string      `json:"status"`
 	Applied             *Parameters `json:"applied"`
 	Profile             string      `json:"profile"`
@@ -36,16 +37,21 @@ type Device struct {
 	hid                 deviceHandles
 }
 
+func (d *Device) IsCharging() bool {
+	return d.Charging != nil && *d.Charging
+}
+
 type deviceHandles struct {
 	l lamzu.LamzuDeviceInfo
 	v vaxee.VaxeeDeviceInfo
 	e endgame.DeviceInfo
 	m moondrop.DeviceInfo
+	r rapoo.DeviceInfo
 }
 type Hardware interface {
 	Discover() ([]Device, error)
 	Apply(Device, Parameters) error
-	Battery(Device) (*int, bool)
+	Battery(Device) (*int, *bool)
 }
 type WindowsHardware struct{}
 
@@ -56,7 +62,7 @@ func (WindowsHardware) Discover() ([]Device, error) {
 	return discover(false)
 }
 
-// Probe includes current OP1w settings and battery without applying anything.
+// Probe includes supported device readbacks without applying anything.
 func (WindowsHardware) Probe() ([]Device, error) {
 	return discover(true)
 }
@@ -108,6 +114,24 @@ func discover(probe bool) ([]Device, error) {
 		device := readDeviceIdentity(Device{Brand: "moondrop", path: d.Path, hid: deviceHandles{m: d}}, false)
 		out = append(out, device)
 	}
+	rs, err := rapoo.Enumerate()
+	if err != nil {
+		errs = append(errs, err.Error())
+	}
+	for _, d := range rs {
+		device := rapooIdentity(Device{Brand: "rapoo", path: d.Path, hid: deviceHandles{r: d}})
+		if probe {
+			hw := WindowsHardware{}
+			p, err := hw.ReadSettings(device)
+			if err == nil {
+				device.Applied = &p
+			} else {
+				device.Status = err.Error()
+			}
+			device.Battery, device.Charging = hw.Battery(device)
+		}
+		out = append(out, device)
+	}
 	assignDeviceIDs(out)
 	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
 	if len(errs) > 0 {
@@ -157,7 +181,19 @@ func readDeviceIdentity(d Device, onActivity bool) Device {
 		return observeEndgame(d, false)
 	case "moondrop":
 		return observeMoondrop(d, moondrop.Inspect)
+	case "rapoo":
+		return rapooIdentity(d)
 	}
+	return d
+}
+
+func rapooIdentity(d Device) Device {
+	pid := d.hid.r.PID
+	if pid == 0 {
+		pid = rapoo.PID
+	}
+	d.Name = rapoo.ModelForPID(pid)
+	setMouseIdentity(&d, pid, d.Name, "雷柏无线接收器 PID")
 	return d
 }
 
@@ -199,6 +235,8 @@ func (d Device) containerID() string {
 		return d.hid.e.ContainerID
 	case "moondrop":
 		return d.hid.m.ContainerID
+	case "rapoo":
+		return d.hid.r.ContainerID
 	default:
 		return ""
 	}
@@ -259,6 +297,9 @@ func (WindowsHardware) Apply(d Device, p Parameters) error {
 	if d.Brand == "moondrop" {
 		return moondrop.ApplySettings(d.hid.m, moondrop.Settings{MicENC: p.MicENC, MicGainEnabled: p.MicGainEnabled, MicGain: p.MicGain})
 	}
+	if d.Brand == "rapoo" {
+		return rapoo.ApplySettings(d.hid.r, rapooSettings(p))
+	}
 	m := vaxee.PerfStandardMSOff
 	if p.Mode == "competitive" {
 		m = vaxee.PerfCompetitiveMSOff
@@ -276,7 +317,7 @@ func (WindowsHardware) Apply(d Device, p Parameters) error {
 	}
 	return verifyApplied(d, p)
 }
-func (WindowsHardware) Battery(d Device) (*int, bool) {
+func (WindowsHardware) Battery(d Device) (*int, *bool) {
 	var p int
 	var ch, ok bool
 	if d.Brand == "lamzu" {
@@ -285,14 +326,20 @@ func (WindowsHardware) Battery(d Device) (*int, bool) {
 		p, ch, ok = endgame.ReadBattery(d.hid.e)
 	} else if d.Brand == "moondrop" {
 		battery, _ := moondrop.ReadBattery(d.hid.m)
-		return battery, false
+		return battery, nil
+	} else if d.Brand == "rapoo" {
+		battery, charging, err := rapoo.ReadBattery(d.hid.r)
+		if err != nil {
+			return nil, nil
+		}
+		return &battery, charging
 	} else {
 		p, ch, ok = vaxee.ReadBatteryVAXEE(d.hid.v)
 	}
 	if !ok {
-		return nil, false
+		return nil, nil
 	}
-	return &p, ch
+	return &p, &ch
 }
 
 func observeMoondrop(d Device, inspect func(moondrop.DeviceInfo) (moondrop.Snapshot, error)) Device {
@@ -300,7 +347,7 @@ func observeMoondrop(d Device, inspect func(moondrop.DeviceInfo) (moondrop.Snaps
 	d.IdentityStatus = IdentityUnavailable
 	d.IdentitySource = "未收到耳机在线回复"
 	d.Status = "离线"
-	d.Battery, d.Charging, d.Applied = nil, false, nil
+	d.Battery, d.Charging, d.Applied = nil, nil, nil
 	d.Firmware, d.MicENCSupported, d.MicGainSupported = "", false, false
 	s, err := inspect(d.hid.m)
 	if !s.Online {

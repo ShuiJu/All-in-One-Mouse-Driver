@@ -6,11 +6,16 @@ import (
 	"mousehub/internal/endgame"
 	"mousehub/internal/lamzu"
 	"mousehub/internal/moondrop"
+	"mousehub/internal/rapoo"
 	"mousehub/internal/vaxee"
 )
 
 func (WindowsHardware) ReadSettings(d Device) (Parameters, error) {
 	p := Parameters{}
+	if d.Brand == "rapoo" {
+		s, err := rapoo.ReadSettings(d.hid.r)
+		return rapooParameters(s), err
+	}
 	if d.Brand == "moondrop" {
 		settings, err := moondrop.ReadSettings(d.hid.m)
 		if err != nil {
@@ -59,6 +64,23 @@ func (WindowsHardware) ReadSettings(d Device) (Parameters, error) {
 		return p, nil
 	}
 	return readLamzuSettings(d, d.TrajectorySupported)
+}
+
+func rapooParameters(s rapoo.Settings) Parameters {
+	return Parameters{
+		Poll: s.Poll, Mode: s.Mode, MotionSync: s.MotionSync, MotionSyncSet: s.MotionSyncSet, LOD: s.LOD, Sleep: s.Sleep,
+		RFPower: s.RFPower, RadioProtocol: s.RadioProtocol, RapooRT: s.RT,
+	}
+}
+
+func (WindowsHardware) ReadRapooProfileDefaults(d Device) (Parameters, rapoo.ModeBank, error) {
+	s, bank, err := rapoo.ReadSettingsAndModes(d.hid.r)
+	return rapooParameters(s), bank, err
+}
+
+// PreserveRapooModes restores the full per-rate mode bank after a verification sweep.
+func (WindowsHardware) PreserveRapooModes(d Device) (func() error, error) {
+	return rapoo.PreserveModes(d.hid.r)
 }
 
 func readLamzuSettings(d Device, readTrajectory bool) (Parameters, error) {

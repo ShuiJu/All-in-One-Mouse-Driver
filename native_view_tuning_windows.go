@@ -74,9 +74,9 @@ func tuningModes(brand string) []tuningMode {
 
 type lodText struct{ id, tick, label string }
 
-var endgameLODText = func() [21]lodText {
+var lodLabels = func() [21]lodText {
 	var text [21]lodText
-	for _, values := range [][]int{endgameStandardLODOptions, endgameGlassLODOptions} {
+	for _, values := range [][]int{endgameStandardLODOptions, endgameGlassLODOptions, rapooLODOptions[:]} {
 		for _, n := range values {
 			tick := strconv.FormatFloat(float64(n)/10, 'f', 1, 64)
 			text[n] = lodText{fmt.Sprintf("lod:tick:%d", n), tick, fmt.Sprintf("%s mm", tick)}
@@ -89,6 +89,10 @@ func (u *nativeUI) viewPerformance() {
 	p := u.tuningParameters()
 	if u.brand == "moondrop" {
 		u.viewHeadsetPerformance(p)
+		return
+	}
+	if u.brand == "rapoo" {
+		u.viewRapooPerformance(p)
 		return
 	}
 	modes := tuningModes(u.brand)
@@ -270,6 +274,10 @@ func (u *nativeUI) viewParameters() {
 		u.viewHeadsetParameters(p)
 		return
 	}
+	if u.brand == "rapoo" {
+		u.viewRapooParameters(p)
+		return
+	}
 	u.tuningMotionSync(p.MotionSync)
 
 	switch u.brand {
@@ -330,7 +338,7 @@ func (u *nativeUI) viewEndgameParameters(p hub.Parameters) {
 		u.text.lodTrigger = endgameLODLabel(p.LOD)
 		if !u.busy {
 			u.registerDropdown("lod", 280, 336, 440, 48, len(lodValues), lodIndex,
-				func(i int) string { return endgameLODText[lodValues[i]].label },
+				func(i int) string { return lodLabels[lodValues[i]].label },
 				func(i int) { u.setLOD(lodValues[i]) })
 		}
 	}
@@ -391,7 +399,7 @@ func (u *nativeUI) tuningLODRuler(x, y, w int, values []int, selected int) {
 	left := x
 	for i, value := range values {
 		at := tickX(i)
-		text := endgameLODText[value]
+		text := lodLabels[value]
 		if u.building {
 			if !u.busy {
 				// Adjacent hit cells meet halfway between ticks, so the

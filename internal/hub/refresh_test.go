@@ -104,10 +104,10 @@ func TestCoalescedReconnectChecksOnlyRemovedReceiver(t *testing.T) {
 	}
 }
 
-func (h *stateRefreshHardware) Battery(Device) (*int, bool) {
+func (h *stateRefreshHardware) Battery(Device) (*int, *bool) {
 	h.batteries++
-	value := h.battery
-	return &value, false
+	value, charging := h.battery, false
+	return &value, &charging
 }
 
 func TestStatusRefreshUpdatesObservedStateWithoutReapplying(t *testing.T) {

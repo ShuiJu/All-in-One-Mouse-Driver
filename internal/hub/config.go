@@ -8,22 +8,27 @@ import (
 	"strings"
 
 	"mousehub/internal/moondrop"
+	"mousehub/internal/rapoo"
 )
 
 const maxMoondropMicGain = moondrop.MaxMicGain
 
 type Parameters struct {
-	Mode           string `json:"mode"`
-	Poll           int    `json:"poll"`
-	MotionSync     bool   `json:"motionSync"`
-	Sleep          int    `json:"sleep"`
-	Trajectory     string `json:"trajectory"`
-	LOD            int    `json:"lod,omitempty"`
-	PowerSaving    int    `json:"powerSaving,omitempty"`
-	DeepSleep      int    `json:"deepSleep,omitempty"`
-	MicENC         bool   `json:"micEnc,omitempty"`
-	MicGainEnabled bool   `json:"micGainEnabled,omitempty"`
-	MicGain        int    `json:"micGain,omitempty"` // dB
+	Mode           string           `json:"mode"`
+	Poll           int              `json:"poll"`
+	MotionSync     bool             `json:"motionSync"`
+	MotionSyncSet  bool             `json:"motionSyncSet,omitempty"` // Rapoo: distinguishes explicit off from a legacy omission.
+	Sleep          int              `json:"sleep"`
+	Trajectory     string           `json:"trajectory"`
+	LOD            int              `json:"lod,omitempty"`
+	PowerSaving    int              `json:"powerSaving,omitempty"`
+	DeepSleep      int              `json:"deepSleep,omitempty"`
+	MicENC         bool             `json:"micEnc,omitempty"`
+	MicGainEnabled bool             `json:"micGainEnabled,omitempty"`
+	MicGain        int              `json:"micGain,omitempty"`       // dB
+	RFPower        string           `json:"rfPower,omitempty"`       // Rapoo
+	RadioProtocol  string           `json:"radioProtocol,omitempty"` // Rapoo
+	RapooRT        rapoo.RTSettings `json:"rapooRT,omitzero"`        // VT2 RT only; legacy profiles omit it.
 }
 type Profile struct {
 	ID       string                 `json:"id"`
@@ -47,8 +52,8 @@ type Config struct {
 
 func DefaultConfig() Config {
 	return Config{Version: 2, Active: "daily", AutoEnabled: true, IntervalMS: 1000, Bindings: []Binding{}, Profiles: []Profile{
-		{ID: "daily", Name: "日常配置", Settings: map[string]*Parameters{"lamzu": {Mode: "office", Poll: 1000, Sleep: 30}, "vaxee": {Mode: "standard", Poll: 1000, Trajectory: "stable"}, "endgame": defaultEndgameParameters("daily"), "moondrop": defaultMoondropParameters()}},
-		{ID: "game", Name: "游戏配置", Settings: map[string]*Parameters{"lamzu": {Mode: "20000fps", Poll: 2000, Sleep: 600}, "vaxee": {Mode: "competitive", Poll: 1000, Trajectory: "smooth"}, "endgame": defaultEndgameParameters("game"), "moondrop": defaultMoondropParameters()}},
+		{ID: "daily", Name: "日常配置", Settings: map[string]*Parameters{"lamzu": {Mode: "office", Poll: 1000, Sleep: 30}, "vaxee": {Mode: "standard", Poll: 1000, Trajectory: "stable"}, "endgame": defaultEndgameParameters("daily"), "moondrop": defaultMoondropParameters(), "rapoo": defaultRapooParameters("daily")}},
+		{ID: "game", Name: "游戏配置", Settings: map[string]*Parameters{"lamzu": {Mode: "20000fps", Poll: 2000, Sleep: 600}, "vaxee": {Mode: "competitive", Poll: 1000, Trajectory: "smooth"}, "endgame": defaultEndgameParameters("game"), "moondrop": defaultMoondropParameters(), "rapoo": defaultRapooParameters("game")}},
 	}}
 }
 
@@ -71,6 +76,13 @@ func ensureEndgameParameters(c *Config) {
 			p.Settings["endgame"] = defaultEndgameParameters(p.ID)
 		}
 	}
+}
+
+func defaultRapooParameters(profileID string) *Parameters {
+	if profileID == "game" || strings.HasSuffix(profileID, "-game") {
+		return &Parameters{Sleep: 600}
+	}
+	return &Parameters{Sleep: 120}
 }
 
 func defaultMoondropParameters() *Parameters {
@@ -209,7 +221,7 @@ func (c *Config) BindScoped(process, brand, id string) error {
 }
 
 func validBindingBrand(brand string) bool {
-	return brand == "" || brand == "lamzu" || brand == "vaxee" || brand == "endgame" || brand == "moondrop"
+	return brand == "" || brand == "lamzu" || brand == "vaxee" || brand == "endgame" || brand == "moondrop" || brand == "rapoo"
 }
 
 func (c *Config) RemoveProfile(id string) error {
@@ -288,16 +300,30 @@ func validateParams(brand string, p Parameters) error {
 		if p.MicGain < 0 || p.MicGain > maxMoondropMicGain {
 			return fmt.Errorf("MOONDROP 麦克风增益须为 0–%d dB", maxMoondropMicGain)
 		}
+	} else if brand == "rapoo" {
+		return rapooSettings(p).ValidateAny()
 	} else {
 		return fmt.Errorf("未知设备品牌 %q", brand)
 	}
 	return nil
 }
 
+func rapooSettings(p Parameters) rapoo.Settings {
+	return rapoo.Settings{
+		Poll: p.Poll, Mode: p.Mode, MotionSync: p.MotionSync, MotionSyncSet: p.MotionSyncSet, LOD: p.LOD, Sleep: p.Sleep,
+		RFPower: p.RFPower, RadioProtocol: p.RadioProtocol, RT: p.RapooRT,
+	}
+}
+
 // sameParameters compares only settings the selected device family can apply.
 func sameParameters(brand string, a, b Parameters) bool {
 	if brand == "moondrop" {
 		return a.MicENC == b.MicENC && a.MicGainEnabled == b.MicGainEnabled && a.MicGain == b.MicGain
+	}
+	if brand == "rapoo" {
+		return a.Sleep == b.Sleep && a.Poll == b.Poll && a.Mode == b.Mode && a.LOD == b.LOD &&
+			a.MotionSyncSet == b.MotionSyncSet && (!a.MotionSyncSet || a.MotionSync == b.MotionSync) &&
+			a.RFPower == b.RFPower && a.RadioProtocol == b.RadioProtocol && a.RapooRT == b.RapooRT
 	}
 	if a.Mode != b.Mode || a.Poll != b.Poll || a.MotionSync != b.MotionSync {
 		return false
@@ -314,10 +340,33 @@ func sameParameters(brand string, a, b Parameters) bool {
 	}
 }
 
-// An unspecified LAMZU trajectory leaves the firmware's current policy alone.
+// Unspecified settings leave the corresponding firmware values alone.
 func matchesParameters(brand string, actual, want Parameters) bool {
 	if brand == "lamzu" && want.Trajectory == "" {
 		actual.Trajectory = ""
+	}
+	if brand == "rapoo" {
+		if want.Poll == 0 {
+			actual.Poll = 0
+		}
+		if want.Mode == "" {
+			actual.Mode = ""
+		}
+		if want.LOD == 0 {
+			actual.LOD = 0
+		}
+		if !want.MotionSyncSet {
+			actual.MotionSyncSet = false
+		}
+		if want.RFPower == "" {
+			actual.RFPower = ""
+		}
+		if want.RadioProtocol == "" {
+			actual.RadioProtocol = ""
+		}
+		if !want.RapooRT.Set {
+			actual.RapooRT = rapoo.RTSettings{}
+		}
 	}
 	return sameParameters(brand, actual, want)
 }
@@ -340,6 +389,9 @@ func (c *Config) Validate() error {
 	seen := map[string]bool{}
 	for i := range c.Profiles {
 		p := &c.Profiles[i]
+		if _, ok := p.Settings["rapoo"]; !ok {
+			p.Settings["rapoo"] = defaultRapooParameters(p.ID)
+		}
 		p.Name = strings.TrimSpace(p.Name)
 		if p.ID == "" || len(p.ID) > 100 || seen[p.ID] || p.Name == "" || len([]rune(p.Name)) > 60 {
 			return fmt.Errorf("配置名称或编号无效/重复")

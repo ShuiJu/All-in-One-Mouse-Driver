@@ -72,8 +72,8 @@ func (u *nativeUI) endgameLODOptions() []int {
 }
 
 func endgameLODLabel(lod int) string {
-	if lod >= 0 && lod < len(endgameLODText) && endgameLODText[lod].label != "" {
-		return endgameLODText[lod].label
+	if lod >= 0 && lod < len(lodLabels) && lodLabels[lod].label != "" {
+		return lodLabels[lod].label
 	}
 	return fmt.Sprintf("%.1f mm", float64(lod)/10)
 }
@@ -117,6 +117,8 @@ func brandDisplayName(brand string) string {
 		return "Endgame Gear"
 	case "moondrop":
 		return "MOONDROP"
+	case "rapoo":
+		return "雷柏"
 	default:
 		return brand
 	}
@@ -282,7 +284,7 @@ func (u *nativeUI) importConfig() {
 		if err != nil {
 			return err
 		}
-		return u.engine.Update(c)
+		return u.engine.ReplaceConfig(c)
 	}, "配置已导入")
 }
 

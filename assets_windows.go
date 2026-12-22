@@ -8,6 +8,7 @@ import (
 	"image/png"
 	"math"
 	"mousehub/internal/hub"
+	"mousehub/internal/rapoo"
 	"os"
 	"path/filepath"
 	"unsafe"
@@ -15,6 +16,7 @@ import (
 
 //go:embed assets/app.ico assets/mice/vaxee-*.png assets/mice/lamzu-*.png assets/mice/endgame-*.png
 //go:embed assets/mice/moondrop-gm01.png
+//go:embed assets/mice/rapoo-*.png
 var embeddedAssets embed.FS
 
 type rgbaBitmap struct {
@@ -261,6 +263,14 @@ func mouseAssetKey(d *hub.Device) string {
 	}
 	if d.Brand == "endgame" && d.MouseModel == "OP1w 4K v2" {
 		return "endgame-op1w4kv2"
+	}
+	if d.Brand == "rapoo" {
+		switch d.MousePID {
+		case rapoo.PID:
+			return "rapoo-vt3s"
+		case rapoo.PIDVT2RT:
+			return "rapoo-vt2rt"
+		}
 	}
 	if d.Brand != "vaxee" {
 		return ""

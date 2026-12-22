@@ -31,6 +31,8 @@ func deviceBrandVisual(brand string) (string, uint32) {
 		return "ENDGAME GEAR", 0x2dd4bf
 	case "moondrop":
 		return "MOONDROP", 0xf43f5e
+	case "rapoo":
+		return "RAPOO", 0x38bdf8
 	default:
 		return "MOUSE HUB", uiAccent
 	}
@@ -41,13 +43,21 @@ func deviceBatteryText(d *hub.Device) string {
 	if d.Battery != nil {
 		label = fmt.Sprintf("%d%%", *d.Battery)
 	}
-	if d.Charging {
+	if d.IsCharging() {
 		label += " · 充电中"
 	}
 	return label
 }
 
 func deviceModeText(brand, mode string) string {
+	if brand == "rapoo" {
+		for _, option := range rapooModes {
+			if option.id == mode {
+				return option.title
+			}
+		}
+		return "—"
+	}
 	switch mode {
 	case "office":
 		return "办公模式"
@@ -142,8 +152,11 @@ func (u *nativeUI) selectHomeDevice() {
 func (u *nativeUI) homeSummary(d *hub.Device) [3]string {
 	summary := [3]string{"—", "—", "移动同步 —"}
 	headset := d != nil && d.Brand == "moondrop"
+	rapoo := d != nil && d.Brand == "rapoo"
 	if headset {
 		summary = [3]string{"双麦降噪 —", "数字增益 —", "待机离线"}
+	} else if rapoo {
+		summary = [3]string{"2.4G 无线", "休眠 —"}
 	}
 	if !deviceOnline(d) {
 		return summary
@@ -153,6 +166,18 @@ func (u *nativeUI) homeSummary(d *hub.Device) [3]string {
 		if d.Firmware != "" {
 			summary[2] = "固件 v" + d.Firmware
 		}
+	}
+	if rapoo {
+		if d.Applied != nil {
+			summary[1] = "休眠 " + rapooSleepText(d.Applied.Sleep)
+			if d.Applied.Poll != 0 {
+				summary[0] = fmt.Sprintf("%d Hz", d.Applied.Poll)
+			}
+			if d.Applied.Mode != "" {
+				summary[2] = deviceModeText(d.Brand, d.Applied.Mode)
+			}
+		}
+		return summary
 	}
 	p := d.Applied
 	c := u.state.Config
@@ -229,6 +254,9 @@ func (u *nativeUI) homeSummaryChips(x, y int, color uint32) {
 		return
 	}
 	for _, text := range u.text.homeSummary {
+		if text == "" {
+			continue
+		}
 		w := max(56, u.labelWidth(text, uiSmall, 600)+24)
 		u.chip(text, x, y, w, 30, color, uiSub)
 		x += w + 8
@@ -360,7 +388,7 @@ func (u *nativeUI) batteryIcon(d *hub.Device, x, y int) {
 		pct = *d.Battery
 	}
 	r := u.box(x, y, 20, 13)
-	u.canvas.drawBatteryIcon(int(r.L), int(r.T), int(r.R-r.L), int(r.B-r.T), pct, known, d != nil && d.Charging)
+	u.canvas.drawBatteryIcon(int(r.L), int(r.T), int(r.R-r.L), int(r.B-r.T), pct, known, d != nil && d.IsCharging())
 }
 
 func (u *nativeUI) batteryCard(d *hub.Device, x, y int) {
@@ -368,16 +396,15 @@ func (u *nativeUI) batteryCard(d *hub.Device, x, y int) {
 	u.batteryIcon(d, x+14, y+22)
 	if u.building {
 		u.text.batteryPercent, u.text.batteryCharge = "电量未知", ""
-		if d != nil {
-			if d.Battery != nil {
-				u.text.batteryPercent = fmt.Sprintf("%d%%", *d.Battery)
-				u.text.batteryCharge = "未充电"
-				if d.Brand == "moondrop" {
-					u.text.batteryCharge = "2.4G 无线"
-				}
-			}
-			if d.Brand != "moondrop" && d.Charging {
+		if d != nil && d.Battery != nil {
+			u.text.batteryPercent = fmt.Sprintf("%d%%", *d.Battery)
+			switch {
+			case d.Charging == nil:
+				u.text.batteryCharge = "2.4G 无线"
+			case *d.Charging:
 				u.text.batteryCharge = "充电中"
+			default:
+				u.text.batteryCharge = "未充电"
 			}
 		}
 	}

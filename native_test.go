@@ -203,8 +203,8 @@ func TestQAEndgameFixtureIsReadOnlyOP1w4KV2(t *testing.T) {
 func TestQAAllBrandsIncludesReadOnlyHeadset(t *testing.T) {
 	h := readOnlyHardware{allBrands: true}
 	devices, err := h.Discover()
-	if err != nil || len(devices) != devicesPerPage {
-		t.Fatalf("expected one full device page: %v, %v", devices, err)
+	if err != nil || len(devices) <= devicesPerPage {
+		t.Fatalf("expected multiple device pages: %v, %v", devices, err)
 	}
 	d := devices[3]
 	if d.Brand != "moondrop" || !deviceOnline(&d) || d.Battery == nil || d.Firmware != "1.5.0" || !d.MicENCSupported || !d.MicGainSupported {
@@ -215,6 +215,21 @@ func TestQAAllBrandsIncludesReadOnlyHeadset(t *testing.T) {
 	}
 }
 
+func TestQAAllBrandsRapooArtwork(t *testing.T) {
+	devices, err := (readOnlyHardware{allBrands: true}).Discover()
+	if err != nil || len(devices) < 6 {
+		t.Fatalf("missing Rapoo QA devices: %v, %v", devices, err)
+	}
+	for i, want := range []string{"rapoo-vt3s", "rapoo-vt2rt"} {
+		d := &devices[4+i]
+		if got := mouseAssetKey(d); got != want {
+			t.Fatalf("%s selected %q, want %q", d.MouseModel, got, want)
+		}
+		if _, err := loadPNGAsset(want); err != nil {
+			t.Fatalf("%s artwork: %v", d.MouseModel, err)
+		}
+	}
+}
 func TestQAModeIgnoresExternalLegacyProcessChecks(t *testing.T) {
 	old := qaMode
 	defer func() { qaMode = old }()

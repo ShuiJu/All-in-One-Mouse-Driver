@@ -34,6 +34,27 @@ func (u *nativeUI) overlayEdits(c *hub.Config) error {
 			*field.value = n
 		}
 	}
+	if raw, ok := u.editValue("rapooSleep"); ok {
+		seconds, err := parseRapooSleep(raw)
+		if err != nil {
+			return err
+		}
+		p.Sleep = seconds
+	}
+	if raw, ok := u.editValue("rapooVolumeLeft"); ok {
+		n, err := strconv.Atoi(raw)
+		if err != nil || n < 0 || n > 100 {
+			return fmt.Errorf("左键音量须为 0–100 的整数")
+		}
+		p.RapooRT.BeepVolumeLeft = n
+	}
+	if raw, ok := u.editValue("rapooVolumeRight"); ok {
+		n, err := strconv.Atoi(raw)
+		if err != nil || n < 0 || n > 100 {
+			return fmt.Errorf("右键音量须为 0–100 的整数")
+		}
+		p.RapooRT.BeepVolumeRight = n
+	}
 	if raw, ok := u.editValue("micGain"); ok && !applyMicGainEdit(&p, raw) {
 		return errMicGainRange
 	}

@@ -1,0 +1,205 @@
+{
+  "version": 2,
+  "active": "default-daily",
+  "autoEnabled": true,
+  "intervalMS": 1000,
+  "profiles": [
+    {
+      "id": "default-daily",
+      "name": "日常配置",
+      "settings": {
+        "endgame": {
+          "mode": "standard",
+          "poll": 1000,
+          "motionSync": false,
+          "sleep": 0,
+          "trajectory": "",
+          "lod": 10,
+          "powerSaving": 1,
+          "deepSleep": 2
+        },
+        "endgame:endgame-7e19f27c1273b9": {
+          "mode": "standard",
+          "poll": 1000,
+          "motionSync": false,
+          "sleep": 0,
+          "trajectory": "",
+          "lod": 9,
+          "deepSleep": 1
+        },
+        "lamzu": {
+          "mode": "office",
+          "poll": 1000,
+          "motionSync": false,
+          "sleep": 30,
+          "trajectory": ""
+        },
+        "lamzu:lamzu-8a96482a11dcc4b2": {
+          "mode": "office",
+          "poll": 1000,
+          "motionSync": false,
+          "sleep": 30,
+          "trajectory": "stable"
+        },
+        "moondrop": {
+          "mode": "",
+          "poll": 0,
+          "motionSync": false,
+          "sleep": 0,
+          "trajectory": "",
+          "micGainEnabled": true,
+          "micGain": 15
+        },
+        "rapoo": {
+          "mode": "",
+          "poll": 0,
+          "motionSync": false,
+          "sleep": 120,
+          "trajectory": ""
+        },
+        "rapoo:rapoo-bd4aef5fc0da27c1": {
+          "mode": "balanced",
+          "poll": 1000,
+          "motionSync": false,
+          "motionSyncSet": true,
+          "sleep": 120,
+          "trajectory": "",
+          "lod": 10,
+          "rfPower": "adaptive",
+          "radioProtocol": "turbo"
+        },
+        "vaxee": {
+          "mode": "standard",
+          "poll": 1000,
+          "motionSync": false,
+          "sleep": 0,
+          "trajectory": "stable"
+        },
+        "vaxee:vaxee-930700a9ac2f59f3": {
+          "mode": "standard",
+          "poll": 1000,
+          "motionSync": false,
+          "sleep": 0,
+          "trajectory": "stable"
+        },
+        "vaxee:vaxee-b63cb7c1092418d6": {
+          "mode": "standard",
+          "poll": 1000,
+          "motionSync": false,
+          "sleep": 0,
+          "trajectory": "stable"
+        },
+        "vaxee:vaxee-f95f3b115cac6398": {
+          "mode": "standard",
+          "poll": 1000,
+          "motionSync": false,
+          "sleep": 0,
+          "trajectory": "stable"
+        }
+      }
+    },
+    {
+      "id": "default-game",
+      "name": "游戏配置",
+      "settings": {
+        "endgame": {
+          "mode": "competitive",
+          "poll": 4000,
+          "motionSync": false,
+          "sleep": 0,
+          "trajectory": "",
+          "lod": 10,
+          "deepSleep": 3
+        },
+        "endgame:endgame-7e19f27c1273b9": {
+          "mode": "competitive",
+          "poll": 4000,
+          "motionSync": false,
+          "sleep": 0,
+          "trajectory": "",
+          "lod": 9,
+          "deepSleep": 3
+        },
+        "lamzu": {
+          "mode": "20000fps",
+          "poll": 8000,
+          "motionSync": false,
+          "sleep": 600,
+          "trajectory": ""
+        },
+        "lamzu:lamzu-8a96482a11dcc4b2": {
+          "mode": "20000fps",
+          "poll": 4000,
+          "motionSync": false,
+          "sleep": 600,
+          "trajectory": "stable"
+        },
+        "moondrop": {
+          "mode": "",
+          "poll": 0,
+          "motionSync": false,
+          "sleep": 0,
+          "trajectory": "",
+          "micGainEnabled": true,
+          "micGain": 15
+        },
+        "rapoo": {
+          "mode": "",
+          "poll": 0,
+          "motionSync": false,
+          "sleep": 600,
+          "trajectory": ""
+        },
+        "rapoo:rapoo-bd4aef5fc0da27c1": {
+          "mode": "frenzy",
+          "poll": 4000,
+          "motionSync": false,
+          "motionSyncSet": true,
+          "sleep": 600,
+          "trajectory": "",
+          "lod": 10,
+          "rfPower": "full",
+          "radioProtocol": "initial"
+        },
+        "vaxee": {
+          "mode": "competitive",
+          "poll": 1000,
+          "motionSync": false,
+          "sleep": 0,
+          "trajectory": "smooth"
+        },
+        "vaxee:vaxee-930700a9ac2f59f3": {
+          "mode": "competitive",
+          "poll": 4000,
+          "motionSync": false,
+          "sleep": 0,
+          "trajectory": "stable"
+        },
+        "vaxee:vaxee-b63cb7c1092418d6": {
+          "mode": "competitive",
+          "poll": 4000,
+          "motionSync": false,
+          "sleep": 0,
+          "trajectory": "smooth"
+        },
+        "vaxee:vaxee-f95f3b115cac6398": {
+          "mode": "competitive",
+          "poll": 4000,
+          "motionSync": false,
+          "sleep": 0,
+          "trajectory": "stable"
+        }
+      }
+    }
+  ],
+  "bindings": [
+    {
+      "process": "cs2.exe",
+      "profileID": "default-game"
+    },
+    {
+      "process": "obs64.exe",
+      "profileID": "default-daily"
+    }
+  ]
+}

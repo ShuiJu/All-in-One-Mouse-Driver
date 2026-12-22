@@ -67,6 +67,7 @@ type engineDiscovery struct {
 	scanRequested          atomic.Bool
 	statusRefreshRequested atomic.Bool
 	removedPaths           map[string]string // Interface path to ContainerID; guarded by mu.
+	reports                *batteryReports   // Only while Run is active; guarded by mu.
 	hasScanned             bool              // Guarded by io.
 	cachedError            error
 }
@@ -260,6 +261,9 @@ func (e *Engine) DevicesChanged() {
 // can verify just that receiver instead of invalidating every mouse's cache.
 func (e *Engine) DeviceRemoved(path, containerID string) {
 	e.mu.Lock()
+	if e.reports != nil {
+		e.reports.removed(path, containerID)
+	}
 	if path != "" {
 		if e.removedPaths == nil {
 			e.removedPaths = map[string]string{}
@@ -324,6 +328,10 @@ func cloneState(s State) State {
 			battery := *d.Battery
 			d.Battery = &battery
 		}
+		if d.Charging != nil {
+			charging := *d.Charging
+			d.Charging = &charging
+		}
 		if d.Applied != nil {
 			applied := *d.Applied
 			d.Applied = &applied
@@ -350,6 +358,15 @@ func (e *Engine) Wake() {
 	}
 }
 func (e *Engine) Update(c Config) error {
+	return e.updateConfig(c, true)
+}
+
+// ReplaceConfig imports a full configuration without carrying over the previous settings.
+func (e *Engine) ReplaceConfig(c Config) error {
+	return e.updateConfig(c, false)
+}
+
+func (e *Engine) updateConfig(c Config, draft bool) error {
 	c = Clone(c)
 	if err := c.Validate(); err != nil {
 		return err
@@ -358,6 +375,9 @@ func (e *Engine) Update(c Config) error {
 	defer e.io.Unlock()
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	if draft {
+		carryRapooDefaults(c, e.state.Config)
+	}
 	if err := SaveConfig(e.path, c); err != nil {
 		return err
 	}
@@ -410,6 +430,8 @@ func (e *Engine) hasHeadset() bool {
 }
 
 func (e *Engine) run(ctx context.Context, refreshInterval time.Duration) {
+	battery := e.listenBattery(ctx)
+	defer e.stopBattery()
 	var capture <-chan time.Time
 	var captureTimer, refreshTimer *time.Timer
 	var refresh <-chan time.Time
@@ -454,6 +476,11 @@ func (e *Engine) run(ctx context.Context, refreshInterval time.Duration) {
 		case <-ctx.Done():
 			return
 		case <-e.wake:
+		case u := <-battery:
+			if e.acceptBattery(u) && e.changed != nil {
+				e.changed()
+			}
+			doStep = false
 		case <-capture:
 		case <-e.visibilityChanged:
 			stopRefresh()
@@ -516,6 +543,7 @@ func (e *Engine) stepWithRefresh(force, periodic bool) bool {
 		devices = append([]Device(nil), previousDevices...)
 	}
 	e.state.Foreground = proc
+	rapooConflictChanged := e.state.Conflicts["rapoo"] != conflict["rapoo"]
 	e.state.Conflicts = conflict
 	e.state.Error = ""
 	if discoverErr != nil {
@@ -554,6 +582,8 @@ func (e *Engine) stepWithRefresh(force, periodic bool) bool {
 		}
 		for _, old := range previousDevices {
 			if !seen[old.ID] {
+				// A cached receiver is not evidence that its input interface is present.
+				old.hid.r.ReportPath = ""
 				if old.IdentityStatus != IdentityDisconnected && !identityAsleep(old) {
 					old.IdentityStatus = IdentityCached
 				}
@@ -583,7 +613,7 @@ func (e *Engine) stepWithRefresh(force, periodic bool) bool {
 		if headset && !scanNow && !conflict[d.Brand] && refresher != nil &&
 			(headsetOffline(*d) || (auto && e.recoveryTargets[id])) && time.Since(e.headsetProbeAt[id]) >= headsetRecoveryCooldown {
 			probe := *d
-			probe.Battery, probe.Charging, probe.Applied = nil, false, nil
+			probe.Battery, probe.Charging, probe.Applied = nil, nil, nil
 			*d = refresher.RefreshIdentity(probe)
 			e.headsetProbeAt[id] = time.Now()
 			inspected = true
@@ -600,12 +630,12 @@ func (e *Engine) stepWithRefresh(force, periodic bool) bool {
 			delete(e.last, id)
 			delete(e.batteryAt, id)
 			delete(e.applyFailures, id)
-			old.Battery, old.Charging, old.Applied = nil, false, nil
+			old.Battery, old.Charging, old.Applied = nil, nil, nil
 		}
 		// A headset inspection owns the current battery observation, even if
 		// the firmware reports no valid reading. Do not mix it with old data.
 		if headset && headsetOffline(*d) {
-			d.Battery, d.Charging, old.Applied = nil, false, nil
+			d.Battery, d.Charging, old.Applied = nil, nil, nil
 		} else if !inspected || conflict[d.Brand] {
 			d.Battery, d.Charging = old.Battery, old.Charging
 		}
@@ -707,9 +737,28 @@ func (e *Engine) stepWithRefresh(force, periodic bool) bool {
 			e.queries.Add(1)
 			e.batteryAt[id] = time.Now()
 		}
+		initialized := false
+		if d.Brand == "rapoo" && e.state.Config.needsRapooDefaults(*d) {
+			if !scanNow && !activity && !configChanged {
+				d.Status = old.Status
+				continue
+			}
+			actual, err := e.initializeRapooProfiles(*d)
+			if err != nil {
+				d.Status = "等待读取初始设置：" + err.Error()
+				if auto {
+					nextTargets[id] = true
+				}
+				continue
+			}
+			initialized = true
+			readObserved(actual)
+			observed, freshObservation = d.Applied, true
+			p, _ = e.state.Config.Resolve(*d, proc)
+		}
 		// A refresh alone observes. A simultaneous configuration, foreground,
 		// or reconnect event may still require an automatic write.
-		observeOnly := statusRefresh && (reader != nil || freshObservation) && !activity && !headsetBecameAvailable &&
+		observeOnly := statusRefresh && !initialized && (reader != nil || freshObservation) && !activity && !headsetBecameAvailable &&
 			!requested && !force && !firstScan && !configChanged && (!hadOld || old.Profile == kind || fgErr != nil)
 		appliedNow := false
 		applyFailed := false
@@ -806,6 +855,9 @@ func (e *Engine) stepWithRefresh(force, periodic bool) bool {
 		}
 	}
 	e.state.Devices = devices
+	if e.reports != nil && (scanNow || rapooConflictChanged || e.reports.active == nil) {
+		e.reports.reconcile(devices, present, conflict["rapoo"])
+	}
 	e.recoveryTargets = nextTargets
 	e.emptyFailedScan = discoverErr != nil && len(devices) == 0 && auto
 	e.updateMouseRecoveryLocked()
@@ -827,7 +879,7 @@ func (e *Engine) markDeviceOffline(d *Device) {
 	}
 	delete(e.last, d.ID)
 	if d.Brand == "moondrop" {
-		d.Battery, d.Charging = nil, false
+		d.Battery, d.Charging = nil, nil
 		e.headsetProbeAt[d.ID] = time.Now()
 	}
 }
@@ -846,6 +898,16 @@ func (e *Engine) updateMouseRecoveryLocked() {
 }
 
 func settingsSummary(brand string, p Parameters) string {
+	if brand == "rapoo" {
+		sleep := "休眠关闭"
+		if p.Sleep != 0 {
+			sleep = fmt.Sprintf("休眠 %d 分钟", p.Sleep/60)
+		}
+		if p.Poll != 0 {
+			return fmt.Sprintf("%d Hz · %s", p.Poll, sleep)
+		}
+		return sleep
+	}
 	if brand != "moondrop" {
 		return fmt.Sprintf("%d Hz", p.Poll)
 	}
@@ -873,17 +935,25 @@ func (e *Engine) ApplyManual(id, kind string) error {
 			if d.Brand == "endgame" {
 				return fmt.Errorf("请先退出 OP1w 4K v2 官方配置工具")
 			}
+			if d.Brand == "rapoo" {
+				return fmt.Errorf("请先退出雷柏 A HUB 或 RAPOO AHUB 2.0")
+			}
 			return fmt.Errorf("请先退出旧版 %s AutoSwitch", d.Brand)
 		}
-		p, ok := e.state.Config.Find(kind)
-		if !ok {
+		if _, ok := e.state.Config.Find(kind); !ok {
 			return fmt.Errorf("配置不存在")
 		}
 		if e.state.Config.AutoEnabled {
 			return fmt.Errorf("请先在我的配置中暂停自动切换")
 		}
-		params := p.ForDevice(*d)
 		defer e.publishLocked()
+		if d.Brand == "rapoo" && e.state.Config.needsRapooDefaults(*d) {
+			if _, err := e.initializeRapooProfiles(*d); err != nil {
+				return fmt.Errorf("等待读取初始设置：%w", err)
+			}
+		}
+		p, _ := e.state.Config.Find(kind)
+		params := p.ForDevice(*d)
 		if err := e.hw.Apply(*d, params); err != nil {
 			delete(e.recoveryTargets, id)
 			delete(e.recoveryLastNano, id)

@@ -24,7 +24,7 @@ func TestSleepingReceiversSkipHIDAndKeepBattery(t *testing.T) {
 			e.RefreshDevices()
 			e.step(false)
 			d := e.Snapshot().Devices[0]
-			if d.Status != "离线" || d.IdentityStatus != IdentityCached || d.Applied != nil || d.Battery == nil || *d.Battery != 75 || !d.Charging || !e.NeedsRecovery() {
+			if d.Status != "离线" || d.IdentityStatus != IdentityCached || d.Applied != nil || d.Battery == nil || *d.Battery != 75 || !d.IsCharging() || !e.NeedsRecovery() {
 				t.Fatalf("sleeping device lost battery/identity or was not queued: %+v", d)
 			}
 			if after := e.Counters(); after.Writes != before.Writes || after.BatteryQueries != before.BatteryQueries || hw.reads != 0 {
@@ -44,12 +44,12 @@ type recoveryHardware struct {
 	want         Parameters
 }
 
-func (h *recoveryHardware) Battery(Device) (*int, bool) {
+func (h *recoveryHardware) Battery(Device) (*int, *bool) {
 	if h.batteryFails {
-		return nil, false
+		return nil, nil
 	}
-	v := 75
-	return &v, true
+	v, charging := 75, true
+	return &v, &charging
 }
 
 func (h *recoveryHardware) ReadSettings(Device) (Parameters, error) {
@@ -80,7 +80,7 @@ func TestStatusRefreshFailureQueuesReceiverRecovery(t *testing.T) {
 			e.RefreshDevices()
 			e.step(false)
 			got := e.Snapshot().Devices[0]
-			if got.Status != "离线" || got.IdentityStatus != IdentityCached || got.Applied != nil || !e.NeedsRecovery() || got.Battery == nil || *got.Battery != 75 || !got.Charging {
+			if got.Status != "离线" || got.IdentityStatus != IdentityCached || got.Applied != nil || !e.NeedsRecovery() || got.Battery == nil || *got.Battery != 75 || !got.IsCharging() {
 				t.Fatalf("failed refresh lost cached battery or failed to queue: %+v", got)
 			}
 			before := e.Counters()
@@ -220,7 +220,10 @@ func (h *concurrentRecoveryHardware) Apply(Device, Parameters) error {
 	}
 	return nil
 }
-func (h *concurrentRecoveryHardware) Battery(Device) (*int, bool) { p := 75; return &p, true }
+func (h *concurrentRecoveryHardware) Battery(Device) (*int, *bool) {
+	p, charging := 75, true
+	return &p, &charging
+}
 func (h *concurrentRecoveryHardware) ReadSettings(Device) (Parameters, error) {
 	if !h.awake.Load() {
 		return Parameters{}, errors.New("mouse sleeping")

@@ -306,7 +306,10 @@ func (u *nativeUI) captureProgram(id string) {
 	}, "请切换到目标程序")
 }
 
-const supportedBrandList = "LAMZU · VAXEE · Endgame · MOONDROP"
+const (
+	supportedBrandList = "LAMZU · VAXEE · Endgame · MOONDROP · RAPOO"
+	settingsValueSize  = 12
+)
 
 func (u *nativeUI) viewSettings() {
 	u.card(256, 82, 416, 256, 16)
@@ -333,7 +336,7 @@ func (u *nativeUI) viewSettings() {
 		y := 468 + i*34
 		u.line(276, y, 652, y, 1, uiDivider)
 		u.label(row.label, 276, y+1, 76, 32, 12, 500, uiMuted, 0)
-		u.label(row.value, 352, y+1, 300, 32, 13, 500, uiText, 0)
+		u.label(row.value, 352, y+1, 300, 32, settingsValueSize, 500, uiText, 0)
 	}
 	const directoryID = "settings-open-data"
 	if u.building {

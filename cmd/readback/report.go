@@ -8,6 +8,7 @@ import (
 
 	"mousehub/internal/endgame"
 	"mousehub/internal/moondrop"
+	"mousehub/internal/rapoo"
 )
 
 type report struct {
@@ -23,8 +24,10 @@ type deviceReadback struct {
 	Settings *endgame.Settings `json:"settings,omitempty"`
 	MousePID uint16            `json:"mousePID,omitempty"`
 	Battery  *int              `json:"battery,omitempty"`
+	Charging *bool             `json:"charging,omitempty"`
 	Error    string            `json:"error,omitempty"`
 	Headset  *headsetReadback  `json:"headset,omitempty"`
+	Rapoo    *rapoo.Settings   `json:"rapoo,omitempty"`
 }
 
 type headsetReadback struct {

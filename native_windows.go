@@ -57,6 +57,7 @@ const (
 	appQAView   = wmApp + 6
 	appQASelect = wmApp + 7
 	appQADevice = wmApp + 8
+	appQATab    = wmApp + 9
 
 	wsClipChildren = 0x02000000
 	wsCaption      = 0x00C00000
@@ -181,6 +182,7 @@ type nativeUI struct {
 	data, view                           string
 	brand, selected                      string
 	editingProfile                       string
+	rapooRTTab                           string
 	profilePage, programPage, devicePage int
 	dirty                                bool
 	note                                 string
@@ -465,6 +467,13 @@ func nativeWndProc(hwnd, msg, wp, lp uintptr) uintptr {
 		u.closeDropdown()
 		u.selected = u.state.Devices[wp].ID
 		u.devicePage = int(wp) / devicesPerPage
+		u.layout()
+		return 1
+	case appQATab:
+		if !qaMode || !u.visible || u.view != "rt" || wp >= uintptr(len(rapooRTTabs)) || !u.validEdits() {
+			return 0
+		}
+		u.rapooRTTab = rapooRTTabs[wp].id
 		u.layout()
 		return 1
 	case appQASelect:

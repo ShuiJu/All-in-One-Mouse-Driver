@@ -1,0 +1,77 @@
+{
+  "conflicts": {},
+  "devices": [
+    {
+      "id": "moondrop-454dbd987bf74",
+      "brand": "moondrop",
+      "name": "MOONDROP GM01",
+      "battery": 80,
+      "charging": null,
+      "status": "在线",
+      "applied": {
+        "mode": "",
+        "poll": 0,
+        "motionSync": false,
+        "sleep": 0,
+        "trajectory": "",
+        "micGainEnabled": true,
+        "micGain": 15
+      },
+      "profile": "",
+      "mousePID": 301,
+      "mouseModel": "MOONDROP GM01",
+      "identityStatus": "current",
+      "identityCode": "PID 0x012D",
+      "identitySource": "接收器在线状态回复",
+      "trajectorySupported": false,
+      "firmware": "1.5.0",
+      "micEncSupported": true,
+      "micGainSupported": true
+    },
+    {
+      "id": "rapoo-bd4aef5fc0da27c1",
+      "brand": "rapoo",
+      "name": "RAPOO VT3s",
+      "battery": 100,
+      "charging": true,
+      "status": "",
+      "applied": {
+        "mode": "balanced",
+        "poll": 1000,
+        "motionSync": false,
+        "motionSyncSet": true,
+        "sleep": 120,
+        "trajectory": "",
+        "lod": 10,
+        "rfPower": "adaptive",
+        "radioProtocol": "turbo"
+      },
+      "profile": "",
+      "mousePID": 5137,
+      "mouseModel": "RAPOO VT3s",
+      "identityStatus": "current",
+      "identityCode": "PID 0x1411",
+      "identitySource": "VT3s 无线接收器 PID",
+      "trajectorySupported": false,
+      "micEncSupported": false,
+      "micGainSupported": false
+    },
+    {
+      "id": "vaxee-d53319fa248d396d",
+      "brand": "vaxee",
+      "name": "VAXEE 接收器",
+      "battery": null,
+      "charging": null,
+      "status": "",
+      "applied": null,
+      "profile": "",
+      "mousePID": 0,
+      "identityStatus": "unavailable",
+      "identitySource": "未收到有效鼠标身份回复",
+      "trajectorySupported": true,
+      "micEncSupported": false,
+      "micGainSupported": false
+    }
+  ],
+  "version": "V0.2.4"
+}

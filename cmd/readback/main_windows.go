@@ -9,6 +9,7 @@ import (
 	"mousehub/internal/endgame"
 	"mousehub/internal/lamzu"
 	"mousehub/internal/moondrop"
+	"mousehub/internal/rapoo"
 	"mousehub/internal/vaxee"
 )
 
@@ -87,6 +88,23 @@ func main() {
 	for _, d := range ms {
 		s, err := moondrop.Inspect(d)
 		out.Devices = append(out.Devices, moondropReadback(d, s, err))
+	}
+	rs, err := rapoo.Enumerate()
+	out.addDiscoveryError("rapoo", err)
+	for _, d := range rs {
+		entry := deviceReadback{Brand: "rapoo", Path: d.Path, Model: rapoo.ModelForPID(d.PID), MousePID: d.PID}
+		settings, err := rapoo.ReadSettings(d)
+		if err != nil {
+			entry.Error = err.Error()
+		} else {
+			entry.Rapoo = &settings
+		}
+		if battery, charging, err := rapoo.ReadBattery(d); err == nil {
+			entry.Battery, entry.Charging = &battery, charging
+		} else if entry.Error == "" {
+			entry.Error = err.Error()
+		}
+		out.Devices = append(out.Devices, entry)
 	}
 	out.sortDevices()
 	enc := json.NewEncoder(os.Stdout)

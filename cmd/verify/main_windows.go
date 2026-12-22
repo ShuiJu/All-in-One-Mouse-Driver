@@ -2,12 +2,15 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
-	"mousehub/internal/hub"
-	"mousehub/internal/platform"
 	"os"
 	"time"
+
+	"mousehub/internal/hub"
+	"mousehub/internal/platform"
+	"mousehub/internal/rapoo"
 )
 
 type result struct {
@@ -18,6 +21,38 @@ type result struct {
 	Restored bool
 }
 
+func rapooCases(exhaustive bool, pid uint16) []hub.Parameters {
+	minLOD := rapoo.MinLOD(pid)
+	maxLOD := minLOD + 10
+	cases := []hub.Parameters{
+		{Poll: 125, Mode: rapoo.ModeOffice, LOD: maxLOD, MotionSyncSet: true, MotionSync: true, Sleep: 120, RFPower: rapoo.RFPowerAdaptive, RadioProtocol: rapoo.RadioProtocolInitial},
+		{Poll: 250, Mode: rapoo.ModeBalanced, LOD: minLOD, MotionSyncSet: true, Sleep: 600, RadioProtocol: rapoo.RadioProtocolTurbo},
+		{Poll: 500, Mode: rapoo.ModeFire, LOD: minLOD + 5, Sleep: 7200, RFPower: rapoo.RFPowerFull},
+		{Poll: 1000, Mode: rapoo.ModeFrenzy, RadioProtocol: rapoo.RadioProtocolInitial},
+		{Poll: 2000, Mode: rapoo.ModeCompetitive},
+		{Poll: 4000, Mode: rapoo.ModeTurbo},
+		{Poll: 8000, Mode: rapoo.ModeFrenzy},
+	}
+	if exhaustive {
+		for _, rate := range []int{125, 250, 500, 1000, 2000, 4000, 8000} {
+			for _, mode := range []string{rapoo.ModeOffice, rapoo.ModeBalanced, rapoo.ModeFire, rapoo.ModeTurbo, rapoo.ModeCompetitive, rapoo.ModeFrenzy} {
+				if rapoo.SupportsMode(rate, mode) {
+					cases = append(cases, hub.Parameters{Poll: rate, Mode: mode})
+				}
+			}
+		}
+		for lod := minLOD + 1; lod < maxLOD; lod++ {
+			cases = append(cases, hub.Parameters{LOD: lod})
+		}
+		for minutes := 3; minutes < 120; minutes++ {
+			if minutes != 10 {
+				cases = append(cases, hub.Parameters{Sleep: minutes * 60})
+			}
+		}
+	}
+	return cases
+}
+
 func main() {
 	os.Exit(run())
 }
@@ -26,11 +61,13 @@ func run() int {
 	write := flag.Bool("write", false, "Apply test profiles and restore hardware settings")
 	exhaustive := flag.Bool("exhaustive", false, "Test every offered mode/rate/sync/trajectory combination")
 	output := flag.String("out", "research/hardware-verification.json", "Evidence output file")
-	brand := flag.String("brand", "", "Limit verification to one brand (lamzu/vaxee/endgame)")
+	brand := flag.String("brand", "", "Limit verification to one brand (lamzu/vaxee/endgame/rapoo)")
 	flag.Parse()
-	if c := platform.LegacyProcesses(); c["lamzu"] || c["vaxee"] || c["endgame"] {
-		fmt.Println("Exit legacy apps before testing")
-		return 1
+	for name := range platform.LegacyProcesses() {
+		if *brand == "" || *brand == name {
+			fmt.Printf("Exit the %s configuration tool before testing\n", name)
+			return 1
+		}
 	}
 	hw := hub.WindowsHardware{}
 	devices, err := hw.Discover()
@@ -81,7 +118,7 @@ func run() int {
 			}
 			continue
 		}
-		if base.Poll == 500 {
+		if d.Brand == "vaxee" && base.Poll == 500 {
 			r.Error = "500 Hz baseline cannot yet be restored by the supported writer"
 			results = append(results, r)
 			if !save() {
@@ -96,9 +133,29 @@ func run() int {
 			return 1
 		}
 		index := len(results) - 1
+		var restoreModes func() error
+		if d.Brand == "rapoo" {
+			restoreModes, err = hw.PreserveRapooModes(d)
+			if err != nil {
+				results[index].Error = "mode bank unavailable: " + err.Error()
+				ok = false
+				if !save() {
+					return 1
+				}
+				continue
+			}
+		}
 		func() {
 			defer func() {
 				restoreErr := hw.Apply(d, base)
+				if restoreModes != nil {
+					restoreErr = errors.Join(restoreErr, restoreModes())
+					actual, err := hw.ReadSettings(d)
+					restoreErr = errors.Join(restoreErr, err)
+					if err == nil && actual != base {
+						restoreErr = errors.Join(restoreErr, fmt.Errorf("readback %+v, want %+v", actual, base))
+					}
+				}
 				results[index].Restored = restoreErr == nil
 				if restoreErr != nil {
 					results[index].Error += " RESTORE FAILED: " + restoreErr.Error()
@@ -158,6 +215,9 @@ func run() int {
 					}
 				}
 			}
+			if d.Brand == "rapoo" {
+				cases = rapooCases(*exhaustive, d.MousePID)
+			}
 			if d.Brand == "lamzu" && d.TrajectorySupported {
 				withTrajectory := make([]hub.Parameters, 0, len(cases)*2)
 				for _, p := range cases {
@@ -168,11 +228,27 @@ func run() int {
 				}
 				cases = withTrajectory
 			}
+			wantRF, wantProtocol := base.RFPower, base.RadioProtocol
 			for _, p := range cases {
 				if err := hw.Apply(d, p); err != nil {
 					results[index].Error = err.Error()
 					ok = false
 					return
+				}
+				if d.Brand == "rapoo" {
+					if p.RFPower != "" {
+						wantRF = p.RFPower
+					}
+					if p.RadioProtocol != "" {
+						wantProtocol = p.RadioProtocol
+					}
+					a, err := hw.ReadSettings(d)
+					if err != nil || a.Sleep != p.Sleep || a.RFPower != wantRF || a.RadioProtocol != wantProtocol || (p.Poll != 0 && a.Poll != p.Poll) ||
+						(p.Mode != "" && a.Mode != p.Mode) || (p.LOD != 0 && a.LOD != p.LOD) || (p.MotionSyncSet && a.MotionSync != p.MotionSync) {
+						results[index].Error = fmt.Sprintf("readback %+v (%v), want %+v", a, err, p)
+						ok = false
+						return
+					}
 				}
 				results[index].Steps = append(results[index].Steps, fmt.Sprintf("PASS write + readback %+v", p))
 				if !save() {

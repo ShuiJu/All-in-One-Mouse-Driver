@@ -106,6 +106,114 @@ func TestLamzuSleepShortcutSummarySurvivesNavigation(t *testing.T) {
 	}
 }
 
+func TestRapooTuningSelectsCompatibleModeWhenRateChanges(t *testing.T) {
+	u := uiFixture("performance", "rapoo")
+	u.layout()
+	clickTuningControl(t, u, "poll:8000")
+	clickTuningControl(t, u, "mode:frenzy")
+	clickTuningControl(t, u, "poll:125")
+	if p := u.tuningParameters(); p.Poll != 125 || p.Mode != "office" {
+		t.Fatalf("125 Hz carried over an incompatible mode: %+v", p)
+	}
+	for _, h := range u.hits {
+		if h.id == "mode:frenzy" {
+			t.Fatal("125 Hz exposes an incompatible mode")
+		}
+	}
+	clickTuningControl(t, u, "mode:balanced")
+	clickTuningControl(t, u, "poll:250")
+	if p := u.tuningParameters(); p.Poll != 250 || p.Mode != "balanced" {
+		t.Fatalf("250 Hz did not retain the compatible mode: %+v", p)
+	}
+	u.navigate("parameters")
+	clickTuningControl(t, u, "motionSync:on")
+	clickTuningControl(t, u, "motionSync:off")
+	clickTuningControl(t, u, "lod:tick:20")
+	if p := u.tuningParameters(); !p.MotionSyncSet || p.MotionSync || p.LOD != 20 {
+		t.Fatalf("explicit sync off and 2.0 mm were not kept: %+v", p)
+	}
+}
+
+func TestRapooLODRulerFollowsSelectedMouse(t *testing.T) {
+	u := uiFixture("parameters", "rapoo")
+	devices, err := (readOnlyHardware{allBrands: true}).Discover()
+	if err != nil || len(devices) < 6 {
+		t.Fatalf("missing Rapoo QA devices: %v, %v", devices, err)
+	}
+	vt3s, vt2 := devices[4], devices[5]
+	u.state.Devices = devices
+	u.selected = vt2.ID
+	u.layout()
+	for _, h := range u.hits {
+		if h.id == "lod:tick:18" || h.id == "lod:tick:19" || h.id == "lod:tick:20" {
+			t.Fatalf("VT2 RT exposes %s", h.id)
+		}
+	}
+	for lod := 17; lod >= 7; lod-- {
+		clickTuningControl(t, u, lodLabels[lod].id)
+		if got := u.tuningParameters().LOD; got != lod {
+			t.Fatalf("VT2 RT tick %d set LOD %d", lod, got)
+		}
+	}
+	u.selected = vt3s.ID
+	u.layout()
+	for _, h := range u.hits {
+		if h.id == "lod:tick:7" || h.id == "lod:tick:8" || h.id == "lod:tick:9" {
+			t.Fatalf("VT3s exposes %s", h.id)
+		}
+	}
+	clickTuningControl(t, u, "lod:tick:20")
+	if u.tuningParameters().LOD != 20 || u.profile().ForDevice(vt2).LOD != 7 {
+		t.Fatal("Rapoo LOD drafts did not stay separate by device")
+	}
+}
+
+func TestRapooRadioControlsApplyIndependently(t *testing.T) {
+	u := uiFixture("performance", "rapoo")
+	u.layout()
+	clickTuningControl(t, u, "rfPower:adaptive")
+	clickTuningControl(t, u, "radioProtocol:initial")
+	if p := u.tuningParameters(); p.RFPower != "adaptive" || p.RadioProtocol != "initial" {
+		t.Fatalf("initial protocol and adaptive RF were not retained: %+v", p)
+	}
+	clickTuningControl(t, u, "rfPower:full")
+	clickTuningControl(t, u, "radioProtocol:turbo")
+	if p := u.tuningParameters(); p.RFPower != "full" || p.RadioProtocol != "turbo" {
+		t.Fatalf("Turbo protocol and full RF were not retained: %+v", p)
+	}
+}
+
+func TestRapooSleepShortcutsAndMinuteInput(t *testing.T) {
+	u := uiFixture("parameters", "rapoo")
+	u.layout()
+	for _, tc := range []struct {
+		id      string
+		seconds int
+	}{{"rapooSleep:10", 600}, {"rapooSleep:0", 0}, {"rapooSleep:2", 120}} {
+		clickTuningControl(t, u, tc.id)
+		if got := u.tuningParameters().Sleep; got != tc.seconds {
+			t.Fatalf("%s set %d seconds, want %d", tc.id, got, tc.seconds)
+		}
+	}
+	for i, spec := range u.editSpecs {
+		u.edits[i] = uiEdit{key: spec.key, context: u.editContext(spec.key), model: spec.value, text: spec.value}
+	}
+	for _, tc := range []struct {
+		text    string
+		seconds int
+	}{{"1", -1}, {"121", -1}, {"120", 7200}, {"0", 0}} {
+		u.setInput("rapooSleep", tc.text)
+		err := u.collect()
+		if tc.seconds < 0 {
+			if err == nil {
+				t.Fatalf("accepted invalid duration %q", tc.text)
+			}
+		} else if err != nil || u.tuningParameters().Sleep != tc.seconds {
+			t.Fatalf("duration %q: params=%+v, err=%v", tc.text, u.tuningParameters(), err)
+		}
+	}
+}
+
 func TestLamzuSleepCapsuleShowsDisabledDuration(t *testing.T) {
 	u := uiFixture("parameters", "lamzu")
 	u.layout()

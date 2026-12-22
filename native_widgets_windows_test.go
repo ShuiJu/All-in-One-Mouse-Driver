@@ -475,7 +475,7 @@ func TestSettingsSupportedBrandsFit(t *testing.T) {
 	}
 	defer u.canvas.destroy()
 	defer u.fonts.destroy()
-	if w := u.labelWidth(supportedBrandList, 13, 500); w > 300 {
+	if w := u.labelWidth(supportedBrandList, settingsValueSize, 500); w > 300 {
 		t.Fatalf("supported brands label is %d px wide; 300 px available", w)
 	}
 }

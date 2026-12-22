@@ -24,7 +24,7 @@ func main() {
 	hidden := flag.Bool("hidden", false, "Start in the system tray")
 	dialogFile := flag.String("file-dialog", "", "Internal native file-picker request")
 	qa := flag.Bool("qa", false, "Isolated UI verification without device writes")
-	qaAllBrands := flag.Bool("qa-all-brands", false, "Include all four simulated brands in isolated UI verification")
+	qaAllBrands := flag.Bool("qa-all-brands", false, "Include every supported brand in isolated UI verification")
 	flag.Parse()
 	if *version {
 		fmt.Fprintln(commandOutput(), appVersion)

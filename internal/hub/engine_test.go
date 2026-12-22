@@ -172,7 +172,11 @@ func (f *fakeHardware) Apply(d Device, p Parameters) error {
 	}
 	return nil
 }
-func (f *fakeHardware) Battery(Device) (*int, bool) { f.batteries++; p := 75; return &p, false }
+func (f *fakeHardware) Battery(Device) (*int, *bool) {
+	f.batteries++
+	p, charging := 75, false
+	return &p, &charging
+}
 func setup(t *testing.T) (*Engine, *fakeHardware, *string, *bool) {
 	t.Helper()
 	fg := "notepad.exe"

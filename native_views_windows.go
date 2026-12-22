@@ -1,6 +1,10 @@
 package main
 
-import "unsafe"
+import (
+	"unsafe"
+
+	"mousehub/internal/rapoo"
+)
 
 type uiPage struct{ id, hitID, title, icon string }
 
@@ -15,6 +19,7 @@ var uiPages = [...]uiPage{
 	{"home", "nav:home", "设备总览", "home"},
 	{"performance", "nav:performance", "性能调校", "perf"},
 	{"parameters", "nav:parameters", "高级参数", "tune"},
+	{"rt", "nav:rt", "按键触发", "tune"},
 	{"profiles", "nav:profiles", "配置与联动", "profiles"},
 	{"overview", "nav:overview", "设备信息", "info"},
 	{"settings", "nav:settings", "系统设置", "settings"},
@@ -42,7 +47,15 @@ type uiProfileText struct{ id, bound string }
 type uiProgramText struct{ id, deleteID, initial, brand string }
 
 func isDeviceView(view string) bool {
-	return view == "performance" || view == "parameters" || view == "overview"
+	return view == "performance" || view == "parameters" || view == "rt" || view == "overview"
+}
+
+func (u *nativeUI) navEnabled(view string) bool {
+	if view == "rt" {
+		d := u.selectedDevice()
+		return d != nil && d.Brand == "rapoo" && rapoo.SupportsRT(d.MousePID)
+	}
+	return !isDeviceView(view) || u.selectedDevice() != nil
 }
 
 // Retain actionable geometry, not HWNDs. Paint can replay a scene without
@@ -127,6 +140,8 @@ func (u *nativeUI) scene() {
 		u.viewPerformance()
 	case "parameters":
 		u.viewParameters()
+	case "rt":
+		u.viewRapooRT()
 	case "profiles":
 		u.viewProfiles()
 	case "overview":
@@ -146,7 +161,7 @@ func (u *nativeUI) paintShell() {
 	u.grad(17, 22, 42, 42, 12, uiAccentTop, uiAccentBottom)
 	u.icon("mouse", 26, 31, 24, uiText)
 	u.label("Mouse Hub", 71, 22, 142, 42, 19, uiBold, uiText, 0)
-	for i, page := range uiPages[:5] {
+	for i, page := range uiPages[:len(uiPages)-1] {
 		u.navItem(page.id, page.hitID, page.titleForBrand(u.brand), page.icon, 96+i*48, 42)
 	}
 
@@ -167,7 +182,7 @@ func (u *nativeUI) paintShell() {
 	u.label(status, 42, 615, 158, 23, 12, 600, color, 0)
 	u.label(u.text.activeProfile, 26, 640, 175, 24, 14, 600, uiText, 0)
 	u.rectFill(14, 688, 200, 1, uiDivider)
-	page := uiPages[5]
+	page := uiPages[len(uiPages)-1]
 	u.navItem(page.id, page.hitID, page.title, page.icon, 698, 40)
 	if u.building && !u.busy {
 		u.hit("nav:quit", 14, 746, 200, 38, u.quit)
@@ -184,7 +199,7 @@ func (u *nativeUI) paintShell() {
 
 func (u *nativeUI) navItem(view, id, title, icon string, y, h int) {
 	active := u.view == view
-	enabled := !isDeviceView(view) || u.selectedDevice() != nil
+	enabled := u.navEnabled(view)
 	color, iconColor, weight := uiMuted, uiMuted, 600
 	if u.building && enabled {
 		u.hit(id, 14, y, 200, h, func() { u.navigate(view) })
@@ -231,9 +246,13 @@ func (u *nativeUI) activeProfileName() string {
 }
 
 func (u *nativeUI) conflictNotice() string {
-	for _, brand := range [...]string{"lamzu", "vaxee", "endgame"} {
+	for _, brand := range [...]string{"lamzu", "vaxee", "endgame", "rapoo"} {
 		if u.state.Conflicts[brand] {
-			s := brandDisplayName(brand) + " 工具正在运行 · 设备控制已暂停"
+			label := brandDisplayName(brand) + " 工具"
+			if brand == "rapoo" {
+				label = "雷柏 A HUB / RAPOO AHUB 2.0"
+			}
+			s := label + " 正在运行 · 设备控制已暂停"
 			if u.busy {
 				s += " · " + u.note
 			}
