@@ -169,3 +169,78 @@ func TestQAAllBrandsRapooRTDefaults(t *testing.T) {
 		t.Fatalf("VT2 RT defaults = %+v, %v; want %+v", vt2.RapooRT, err, want)
 	}
 }
+
+func rapooVT3sOpticalFixture(t testing.TB, view string, enabled bool) (*nativeUI, hub.Device) {
+	t.Helper()
+	u := uiFixture(view, "rapoo")
+	devices, err := (readOnlyHardware{allBrands: true}).Discover()
+	if err != nil || len(devices) < 6 {
+		t.Fatalf("missing Rapoo QA devices: %v, %v", devices, err)
+	}
+	vt3s, vt2 := devices[4], devices[5]
+	u.state.Devices = []hub.Device{vt3s, vt2}
+	u.selected = vt3s.ID
+	u.editingProfile = "daily"
+	base, _, err := (readOnlyHardware{}).ReadRapooProfileDefaults(vt3s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	base.Sleep = 120
+	u.config.Profiles[0].Settings[hub.DeviceScope(vt3s)] = &base
+	u.state.Config = hub.Clone(u.config)
+	if enabled {
+		u.config.DeviceOpticalMod = map[string]bool{vt3s.ID: true}
+		u.state.Config.DeviceOpticalMod = map[string]bool{vt3s.ID: true}
+	}
+	u.layout()
+	return u, vt3s
+}
+
+func TestRapooVT3sOpticalToggleAndControls(t *testing.T) {
+	u, vt3s := rapooVT3sOpticalFixture(t, "parameters", false)
+	if u.navEnabled("rt") {
+		t.Fatal("VT3s with optical mod disabled must hide nav:rt")
+	}
+	clickTuningControl(t, u, "rapooOpticalMod")
+	if !u.config.OpticalModEnabled(vt3s) || !u.dirty {
+		t.Fatalf("clicking rapooOpticalMod did not enable & dirty draft: enabled=%v dirty=%v", u.config.OpticalModEnabled(vt3s), u.dirty)
+	}
+	if !u.navEnabled("rt") {
+		t.Fatal("VT3s with optical mod enabled must unlock nav:rt")
+	}
+	wantDefault := rapoo.OpticalSettings{Set: true, KeyScanHz: 8000, DisableReleaseFloor: true, ReleaseDebounceMS: 0}
+	if got := u.tuningParameters().RapooOptical; got != wantDefault {
+		t.Fatalf("enabling optical mod prefilled %+v, want %+v", got, wantDefault)
+	}
+
+	// Navigate to optical tuning page and test all interactive controls.
+	clickTuningControl(t, u, "nav:rt")
+	if u.view != "rt" {
+		t.Fatalf("nav:rt did not open rt view: %q", u.view)
+	}
+	clickTuningControl(t, u, "optical:scan:4000")
+	if got := u.tuningParameters().RapooOptical; got.KeyScanHz != 4000 {
+		t.Fatalf("scan click = %+v, want 4000 Hz", got)
+	}
+	clickTuningControl(t, u, "optical:lowDC")
+	if got := u.tuningParameters().RapooOptical; got.DisableReleaseFloor {
+		t.Fatalf("lowDC toggle did not enable 8ms floor: %+v", got)
+	}
+	// Clicking a release level while floor is ON must automatically lift floor and set level.
+	clickTuningControl(t, u, "optical:release:2")
+	if got := u.tuningParameters().RapooOptical; !got.DisableReleaseFloor || got.ReleaseDebounceMS != 2 {
+		t.Fatalf("release:2 did not lift floor and set 2ms: %+v", got)
+	}
+	// Restore defaults sets 1000 Hz + enables 8ms floor while preserving ReleaseDebounceMS.
+	clickTuningControl(t, u, "optical:restore")
+	if got := u.tuningParameters().RapooOptical; got.KeyScanHz != 1000 || got.DisableReleaseFloor || got.ReleaseDebounceMS != 2 {
+		t.Fatalf("restore = %+v, want KeyScanHz=1000 DisableReleaseFloor=false ReleaseDebounceMS=2", got)
+	}
+
+	// Disabling optical mod while on "rt" safely redirects back to "parameters".
+	delete(u.config.DeviceOpticalMod, vt3s.ID)
+	u.layout()
+	if u.view != "parameters" || u.navEnabled("rt") {
+		t.Fatalf("disabling optical mod on rt view did not fall back safely: view=%q navEnabled=%v", u.view, u.navEnabled("rt"))
+	}
+}

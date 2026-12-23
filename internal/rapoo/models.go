@@ -22,10 +22,11 @@ type modelKind struct {
 	minLOD, maxLOD int
 	slots          bool
 	rt             bool
+	optical        bool
 }
 
 var (
-	vt3sModel  = modelKind{pid: PID, display: "雷柏 VT3s", minLOD: 10, maxLOD: 20}
+	vt3sModel  = modelKind{pid: PID, display: "雷柏 VT3s", minLOD: 10, maxLOD: 20, slots: true, optical: true}
 	vt2rtModel = modelKind{pid: PIDVT2RT, display: "雷柏 VT2 RT", minLOD: 7, maxLOD: 17, slots: true, rt: true}
 )
 
@@ -59,6 +60,7 @@ type block struct {
 type layout struct {
 	poll, modes, lod, sync, sleep, rf, protocol block
 	rt                                          *rtLayout
+	optical                                     *opticalLayout
 }
 
 type rtLayout struct {
@@ -89,7 +91,7 @@ var vt3sLayout = layout{
 	poll: block{0x0c80, 4, "回报率"}, modes: block{0x0cdc, 8, "性能模式"},
 	lod: block{0x0c84, 4, "LOD"}, sync: block{0x0c85, 4, "移动同步"},
 	sleep: block{0x0cc2, 4, "休眠"}, rf: block{0x0cd8, 4, "无线射频策略"},
-	protocol: block{0x0060, 4, "通讯协议"},
+	protocol: block{0x0060, 4, "通讯协议"}, optical: opticalLayoutFor(1, 0x0a00),
 }
 
 // VT2 RT keeps per-profile settings in eight onboard banks. Mouse Hub reads
@@ -110,12 +112,19 @@ func layoutFor(m modelKind, command exchange) (layout, error) {
 		return layout{}, fmt.Errorf("%s 返回未知配置槽 %d", m.display, current[0])
 	}
 	base := vt2rtBases[current[0]]
-	return layout{
+	l := layout{
 		poll: block{base + 0x280, 4, "回报率"}, modes: block{base + 0x2dc, 8, "性能模式"},
 		lod: block{base + 0x284, 4, "LOD"}, sync: block{base + 0x285, 4, "移动同步"},
 		sleep: block{base + 0x2c2, 4, "休眠"}, rf: block{base + 0x2d8, 4, "无线射频策略"},
-		protocol: block{0x0060, 4, "通讯协议"}, rt: rtLayoutFor(base),
-	}, nil
+		protocol: block{0x0060, 4, "通讯协议"},
+	}
+	if m.rt {
+		l.rt = rtLayoutFor(base)
+	}
+	if m.optical {
+		l.optical = opticalLayoutFor(current[0], base)
+	}
+	return l, nil
 }
 
 func (b block) request() [reportSize]byte {

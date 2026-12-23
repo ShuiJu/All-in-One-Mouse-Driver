@@ -30,15 +30,16 @@ var rates = [...]struct {
 }
 
 type Settings struct {
-	Poll          int        `json:"pollHz"` // zero: preserve
-	Mode          string     `json:"mode"`   // empty: preserve the selected rate's mode
-	MotionSync    bool       `json:"motionSync"`
-	MotionSyncSet bool       `json:"-"`
-	LOD           int        `json:"lodTenthsMm"` // zero: preserve
-	Sleep         int        `json:"sleepSeconds"`
-	RFPower       string     `json:"rfPower,omitempty"`       // empty: preserve
-	RadioProtocol string     `json:"radioProtocol,omitempty"` // empty: preserve
-	RT            RTSettings `json:"rt,omitzero"`
+	Poll          int             `json:"pollHz"` // zero: preserve
+	Mode          string          `json:"mode"`   // empty: preserve the selected rate's mode
+	MotionSync    bool            `json:"motionSync"`
+	MotionSyncSet bool            `json:"-"`
+	LOD           int             `json:"lodTenthsMm"` // zero: preserve
+	Sleep         int             `json:"sleepSeconds"`
+	RFPower       string          `json:"rfPower,omitempty"`       // empty: preserve
+	RadioProtocol string          `json:"radioProtocol,omitempty"` // empty: preserve
+	RT            RTSettings      `json:"rt,omitzero"`
+	Optical       OpticalSettings `json:"optical,omitzero"`
 }
 
 func rateIndex(hz int) int {
@@ -76,7 +77,7 @@ func (s Settings) ValidateFor(pid uint16) error {
 // the receiver-scoped configuration will be applied to.
 func (s Settings) ValidateAny() error {
 	m := modelFor(PID)
-	m.display, m.minLOD, m.maxLOD, m.rt = "雷柏鼠标", 7, 20, true
+	m.display, m.minLOD, m.maxLOD, m.rt, m.optical = "雷柏鼠标", 7, 20, true, true
 	return s.validate(m)
 }
 
@@ -101,6 +102,14 @@ func (s Settings) validate(m modelKind) error {
 			return fmt.Errorf("%s 不支持按键触发设置", m.display)
 		}
 		if err := s.RT.Validate(); err != nil {
+			return fmt.Errorf("%s %w", m.display, err)
+		}
+	}
+	if s.Optical.Set {
+		if !m.optical {
+			return fmt.Errorf("%s 不支持光微动扫描与去抖设置", m.display)
+		}
+		if err := s.Optical.Validate(); err != nil {
 			return fmt.Errorf("%s %w", m.display, err)
 		}
 	}
@@ -133,6 +142,10 @@ func DefaultMode(hz int) string {
 }
 
 func readSettings(m modelKind, l layout, command exchange, modeBank *ModeBank) (s Settings, err error) {
+	return readSettingsOpt(m, l, command, modeBank, false)
+}
+
+func readSettingsOpt(m modelKind, l layout, command exchange, modeBank *ModeBank, includeOptical bool) (s Settings, err error) {
 	p, err := l.poll.read(command)
 	if err != nil {
 		return s, err
@@ -197,6 +210,12 @@ func readSettings(m modelKind, l layout, command exchange, modeBank *ModeBank) (
 	}
 	if l.rt != nil {
 		s.RT, err = readRT(m.display, l.rt, command)
+		if err != nil {
+			return s, err
+		}
+	}
+	if includeOptical && l.optical != nil {
+		s.Optical, err = readOptical(m.display, l.optical, command)
 		if err != nil {
 			return s, err
 		}
@@ -269,6 +288,18 @@ func applySettingsDiff(m modelKind, l layout, command exchange, prev *Settings, 
 			prevRT = &prev.RT
 		}
 		if err := applyRTDiff(m.display, l.rt, command, prevRT, s.RT); err != nil {
+			return err
+		}
+	}
+	if s.Optical.Set {
+		if l.optical == nil {
+			return fmt.Errorf("%s 不支持光微动扫描与去抖设置", m.display)
+		}
+		var prevOptical *OpticalSettings
+		if prev != nil && prev.Optical.Set {
+			prevOptical = &prev.Optical
+		}
+		if err := applyOpticalDiff(m.display, l.optical, command, prevOptical, s.Optical); err != nil {
 			return err
 		}
 	}

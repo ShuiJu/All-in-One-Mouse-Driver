@@ -576,4 +576,32 @@ func BenchmarkObsidianViews(b *testing.B) {
 	benchRapoo("rapoo-rt-rapid", "rt", "rapid")
 	benchRapoo("rapoo-rt-vibration", "rt", "vibration")
 	benchRapoo("rapoo-rt-sound", "rt", "sound")
+	b.Run("rapoo-vt3s-optical", func(b *testing.B) {
+		for _, rebuild := range []bool{false, true} {
+			mode := "render"
+			if rebuild {
+				mode = "layout+render"
+			}
+			b.Run(mode, func(b *testing.B) {
+				runtime.LockOSThread()
+				defer runtime.UnlockOSThread()
+				u, _ := rapooVT3sOpticalFixture(b, "rt", true)
+				if !u.canvas.ensure(0, u.width, u.height) {
+					b.Fatal("cannot allocate offscreen DIB")
+				}
+				defer u.fonts.destroy()
+				defer u.canvas.destroy()
+				defer releaseMouseImages()
+				u.layout()
+				u.renderFrame()
+				b.ReportAllocs()
+				for b.Loop() {
+					if rebuild {
+						u.layout()
+					}
+					u.renderFrame()
+				}
+			})
+		}
+	})
 }

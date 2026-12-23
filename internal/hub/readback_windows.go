@@ -11,9 +11,13 @@ import (
 )
 
 func (WindowsHardware) ReadSettings(d Device) (Parameters, error) {
+	return (WindowsHardware{}).ReadSettingsOpt(d, false)
+}
+
+func (WindowsHardware) ReadSettingsOpt(d Device, includeOptical bool) (Parameters, error) {
 	p := Parameters{}
 	if d.Brand == "rapoo" {
-		s, err := rapoo.ReadSettings(d.hid.r)
+		s, err := rapoo.ReadSettingsOpt(d.hid.r, includeOptical)
 		return rapooParameters(s), err
 	}
 	if d.Brand == "moondrop" {
@@ -69,12 +73,16 @@ func (WindowsHardware) ReadSettings(d Device) (Parameters, error) {
 func rapooParameters(s rapoo.Settings) Parameters {
 	return Parameters{
 		Poll: s.Poll, Mode: s.Mode, MotionSync: s.MotionSync, MotionSyncSet: s.MotionSyncSet, LOD: s.LOD, Sleep: s.Sleep,
-		RFPower: s.RFPower, RadioProtocol: s.RadioProtocol, RapooRT: s.RT,
+		RFPower: s.RFPower, RadioProtocol: s.RadioProtocol, RapooRT: s.RT, RapooOptical: s.Optical,
 	}
 }
 
 func (WindowsHardware) ReadRapooProfileDefaults(d Device) (Parameters, rapoo.ModeBank, error) {
-	s, bank, err := rapoo.ReadSettingsAndModes(d.hid.r)
+	return (WindowsHardware{}).ReadRapooProfileDefaultsOpt(d, false)
+}
+
+func (WindowsHardware) ReadRapooProfileDefaultsOpt(d Device, includeOptical bool) (Parameters, rapoo.ModeBank, error) {
+	s, bank, err := rapoo.ReadSettingsAndModesOpt(d.hid.r, includeOptical)
 	return rapooParameters(s), bank, err
 }
 

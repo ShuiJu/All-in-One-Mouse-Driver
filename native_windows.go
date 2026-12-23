@@ -188,6 +188,7 @@ type nativeUI struct {
 	note                                 string
 	noteError                            bool
 	text                                 uiSceneText
+	upd                                  uiUpdateState
 }
 
 func newNativeUI(e *hub.Engine, data string) (*nativeUI, error) {
@@ -195,6 +196,7 @@ func newNativeUI(e *hub.Engine, data string) (*nativeUI, error) {
 		uiWindow: uiWindow{width: uiWidth, height: uiHeight},
 		uiAsync:  uiAsync{engine: e, results: make(chan uiWorkResult, 1)},
 		data:     data, view: "home", brand: "lamzu",
+		upd:      uiUpdateState{notices: make(chan uiUpdateNotice, 16)},
 	}
 	u.state = e.Snapshot()
 	u.config = hub.Clone(u.state.Config)
@@ -438,6 +440,9 @@ func nativeWndProc(hwnd, msg, wp, lp uintptr) uintptr {
 	case appUpdate:
 		u.onEngineUpdate()
 		return 0
+	case appUpdateNotice:
+		u.onUpdateNotice()
+		return 0
 	case appQAView:
 		if !qaMode || !u.visible || wp >= uintptr(len(uiPages)) {
 			return 0
@@ -675,6 +680,7 @@ func (u *nativeUI) show() {
 	} else if fg, _, _ := user32.NewProc("GetForegroundWindow").Call(); fg == u.hwnd {
 		u.engine.SetForeground(true)
 	}
+	u.maybeAutoCheckUpdate()
 }
 
 func (u *nativeUI) hide() {

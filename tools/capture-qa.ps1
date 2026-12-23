@@ -206,7 +206,10 @@ $config = @'
     { "process": "cs2.exe", "brand": "endgame", "profileID": "game" },
     { "process": "valorant.exe", "profileID": "game" },
     { "process": "apex.exe", "profileID": "daily" }
-  ]
+  ],
+  "deviceOpticalMod": {
+    "rapoo-qa-vt3s": true
+  }
 }
 '@
 [IO.File]::WriteAllText((Join-Path $data 'config.json'), $config)
@@ -312,6 +315,9 @@ try {
     Send-QAMessage $appQAView $parametersPage $noPopup -RequireAck
     Start-Sleep -Milliseconds 250
     Save-QAImage 'rapoo-vt3s-parameters.png'
+    Send-QAMessage $appQAView $rtPage $noPopup -RequireAck
+    Start-Sleep -Milliseconds 250
+    Save-QAImage 'rapoo-vt3s-optical.png'
 
     Send-QAMessage $appQADevice 5 -RequireAck
     foreach ($page in @(

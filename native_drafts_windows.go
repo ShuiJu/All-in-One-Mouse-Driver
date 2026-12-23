@@ -126,7 +126,8 @@ func (u *nativeUI) pruneRestoredOverride(c *hub.Config) {
 
 func equalDraft(a, b hub.Config) bool {
 	if a.Version != b.Version || a.Active != b.Active || a.AutoEnabled != b.AutoEnabled || a.IntervalMS != b.IntervalMS ||
-		!maps.Equal(a.DeviceNames, b.DeviceNames) || !slices.Equal(a.Bindings, b.Bindings) {
+		!maps.Equal(a.DeviceNames, b.DeviceNames) || !sameBoolMap(a.DeviceOpticalMod, b.DeviceOpticalMod) ||
+		!slices.Equal(a.Bindings, b.Bindings) {
 		return false
 	}
 	return slices.EqualFunc(a.Profiles, b.Profiles, func(a, b hub.Profile) bool {
@@ -134,6 +135,20 @@ func equalDraft(a, b hub.Config) bool {
 			return a == b || (a != nil && b != nil && *a == *b)
 		})
 	})
+}
+
+func sameBoolMap(a, b map[string]bool) bool {
+	for k, v := range a {
+		if v != b[k] {
+			return false
+		}
+	}
+	for k, v := range b {
+		if v != a[k] {
+			return false
+		}
+	}
+	return true
 }
 
 func (u *nativeUI) syncDirty() {

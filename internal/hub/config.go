@@ -26,9 +26,10 @@ type Parameters struct {
 	MicENC         bool             `json:"micEnc,omitempty"`
 	MicGainEnabled bool             `json:"micGainEnabled,omitempty"`
 	MicGain        int              `json:"micGain,omitempty"`       // dB
-	RFPower        string           `json:"rfPower,omitempty"`       // Rapoo
-	RadioProtocol  string           `json:"radioProtocol,omitempty"` // Rapoo
-	RapooRT        rapoo.RTSettings `json:"rapooRT,omitzero"`        // VT2 RT only; legacy profiles omit it.
+	RFPower        string                `json:"rfPower,omitempty"`       // Rapoo
+	RadioProtocol  string                `json:"radioProtocol,omitempty"` // Rapoo
+	RapooRT        rapoo.RTSettings      `json:"rapooRT,omitzero"`        // VT2 RT only; legacy profiles omit it.
+	RapooOptical   rapoo.OpticalSettings `json:"rapooOptical,omitzero"`   // VT3s optical mod only; gated by Config.DeviceOpticalMod.
 }
 type Profile struct {
 	ID       string                 `json:"id"`
@@ -45,9 +46,34 @@ type Config struct {
 	Active      string            `json:"active"` // Fallback profile, never the profile currently being edited.
 	AutoEnabled bool              `json:"autoEnabled"`
 	IntervalMS  int               `json:"intervalMS"` // Retained for v1 compatibility; the engine is event driven.
-	Profiles    []Profile         `json:"profiles"`
-	Bindings    []Binding         `json:"bindings"`
-	DeviceNames map[string]string `json:"deviceNames,omitempty"`
+	Profiles         []Profile         `json:"profiles"`
+	Bindings         []Binding         `json:"bindings"`
+	DeviceNames      map[string]string `json:"deviceNames,omitempty"`
+	DeviceOpticalMod map[string]bool   `json:"deviceOpticalMod,omitempty"`
+}
+
+// OpticalModEnabled reports whether optical-switch mod controls are enabled for d.
+func (c Config) OpticalModEnabled(d Device) bool {
+	return d.Brand == "rapoo" && rapoo.SupportsOpticalMod(d.MousePID) && c.DeviceOpticalMod[d.ID]
+}
+
+func effectiveParameters(c Config, d Device, p Parameters) Parameters {
+	if d.Brand != "rapoo" {
+		return p
+	}
+	if !c.OpticalModEnabled(d) {
+		p.RapooOptical = rapoo.OpticalSettings{}
+		return p
+	}
+	if !p.RapooOptical.Set {
+		p.RapooOptical = rapoo.OpticalSettings{
+			Set:                 true,
+			KeyScanHz:           8000,
+			DisableReleaseFloor: true,
+			ReleaseDebounceMS:   0,
+		}
+	}
+	return p
 }
 
 func DefaultConfig() Config {
@@ -311,7 +337,7 @@ func validateParams(brand string, p Parameters) error {
 func rapooSettings(p Parameters) rapoo.Settings {
 	return rapoo.Settings{
 		Poll: p.Poll, Mode: p.Mode, MotionSync: p.MotionSync, MotionSyncSet: p.MotionSyncSet, LOD: p.LOD, Sleep: p.Sleep,
-		RFPower: p.RFPower, RadioProtocol: p.RadioProtocol, RT: p.RapooRT,
+		RFPower: p.RFPower, RadioProtocol: p.RadioProtocol, RT: p.RapooRT, Optical: p.RapooOptical,
 	}
 }
 
@@ -323,7 +349,8 @@ func sameParameters(brand string, a, b Parameters) bool {
 	if brand == "rapoo" {
 		return a.Sleep == b.Sleep && a.Poll == b.Poll && a.Mode == b.Mode && a.LOD == b.LOD &&
 			a.MotionSyncSet == b.MotionSyncSet && (!a.MotionSyncSet || a.MotionSync == b.MotionSync) &&
-			a.RFPower == b.RFPower && a.RadioProtocol == b.RadioProtocol && a.RapooRT == b.RapooRT
+			a.RFPower == b.RFPower && a.RadioProtocol == b.RadioProtocol && a.RapooRT == b.RapooRT &&
+			a.RapooOptical == b.RapooOptical
 	}
 	if a.Mode != b.Mode || a.Poll != b.Poll || a.MotionSync != b.MotionSync {
 		return false
@@ -367,6 +394,16 @@ func matchesParameters(brand string, actual, want Parameters) bool {
 		if !want.RapooRT.Set {
 			actual.RapooRT = rapoo.RTSettings{}
 		}
+		if !want.RapooOptical.Set {
+			actual.RapooOptical = rapoo.OpticalSettings{}
+		} else {
+			if want.RapooOptical.KeyScanHz == 0 {
+				actual.RapooOptical.KeyScanHz = 0
+			}
+			if want.RapooOptical.ReleaseDebounceMS == 0 {
+				actual.RapooOptical.ReleaseDebounceMS = 0
+			}
+		}
 	}
 	return sameParameters(brand, actual, want)
 }
@@ -374,6 +411,9 @@ func matchesParameters(brand string, actual, want Parameters) bool {
 func (c *Config) Validate() error {
 	if c.DeviceNames == nil {
 		c.DeviceNames = map[string]string{}
+	}
+	if c.DeviceOpticalMod == nil {
+		c.DeviceOpticalMod = map[string]bool{}
 	}
 	if c.Version != 2 {
 		return fmt.Errorf("不支持的配置版本")
@@ -439,6 +479,10 @@ func Clone(c Config) Config {
 	out.DeviceNames = map[string]string{}
 	for k, v := range c.DeviceNames {
 		out.DeviceNames[k] = v
+	}
+	out.DeviceOpticalMod = map[string]bool{}
+	for k, v := range c.DeviceOpticalMod {
+		out.DeviceOpticalMod[k] = v
 	}
 	out.Profiles = append([]Profile(nil), c.Profiles...)
 	out.Bindings = append([]Binding{}, c.Bindings...)

@@ -8,10 +8,12 @@ import (
 	"log"
 	"mousehub/internal/hub"
 	"mousehub/internal/platform"
+	"mousehub/internal/updater"
 	"os"
 	"path/filepath"
 	"runtime"
 	"syscall"
+	"time"
 )
 
 const appVersion = "V0.2.5"
@@ -25,6 +27,8 @@ func main() {
 	dialogFile := flag.String("file-dialog", "", "Internal native file-picker request")
 	qa := flag.Bool("qa", false, "Isolated UI verification without device writes")
 	qaAllBrands := flag.Bool("qa-all-brands", false, "Include every supported brand in isolated UI verification")
+	updateWaitPID := flag.Int("update-wait-pid", 0, "Internal: wait for previous process PID to exit")
+	updateCleanup := flag.String("update-cleanup", "", "Internal: delete previous .old executable")
 	flag.Parse()
 	if *version {
 		fmt.Fprintln(commandOutput(), appVersion)
@@ -53,11 +57,22 @@ func main() {
 		fmt.Fprintln(commandOutput(), string(b))
 		return
 	}
+	if *updateWaitPID > 0 {
+		updater.WaitForProcessExit(*updateWaitPID, 15*time.Second)
+	}
+	if *updateCleanup != "" {
+		updater.CleanupOldBinary(*updateCleanup)
+	}
 	instance := singleInstance()
 	if instance == 0 {
 		return
 	}
 	defer syscall.CloseHandle(instance)
+	if !qaMode && exe != "" {
+		if _, err := os.Stat(exe + ".old"); err == nil {
+			updater.CleanupOldBinary(exe + ".old")
+		}
+	}
 	if err := os.MkdirAll(data, 0700); err != nil {
 		message(err.Error())
 		return
@@ -81,6 +96,7 @@ func main() {
 		message(err.Error())
 		return
 	}
+	ui.upd.dataArg = *dataArg
 	defer ui.cleanup()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()

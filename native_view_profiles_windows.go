@@ -324,25 +324,41 @@ func (u *nativeUI) viewSettings() {
 	u.icon("chevron-right", 620, 203, 17, uiMuted)
 	u.icon("chevron-right", 620, 266, 17, uiMuted)
 
-	u.card(256, 358, 416, 254, 16)
-	u.label("关于应用", 276, 378, 376, 36, 23, 700, uiText, 0)
+	if u.building {
+		u.refreshUpdateSceneText()
+	}
+	u.card(256, 358, 416, 312, 16)
+	u.label("关于应用", 276, 378, 220, 36, 23, 700, uiText, 0)
+	if u.text.upd.hasUpdate {
+		u.chip(u.text.upd.badgeText, 574, 384, 78, 24, uiGreen, uiGreenBG)
+	}
 	u.icon("mouse", 276, 429, 24, uiAccent)
 	u.label("Mouse Hub", 312, 420, 152, 38, 21, 650, uiText, 0)
 	u.chip(appVersion, 476, 427, 66, 24, uiAccentHover, uiSelectedBG)
 	for i, row := range [...]struct{ label, value string }{
 		{"支持品牌", supportedBrandList},
 		{"数据目录", u.data},
+		{"版本更新", u.text.upd.statusText},
 	} {
 		y := 468 + i*34
 		u.line(276, y, 652, y, 1, uiDivider)
 		u.label(row.label, 276, y+1, 76, 32, 12, 500, uiMuted, 0)
-		u.label(row.value, 352, y+1, 300, 32, settingsValueSize, 500, uiText, 0)
+		valueColor := uiText
+		if i == 2 && u.text.upd.hasUpdate {
+			valueColor = uiGreen
+		}
+		u.label(row.value, 352, y+1, 300, 32, settingsValueSize, 500, valueColor, 0)
 	}
 	const directoryID = "settings-open-data"
+	const updateID = "settings-update"
 	if u.building {
-		u.hit(directoryID, 276, 550, 152, 40, u.openDataDirectory)
+		u.hit(directoryID, 276, 604, 156, 42, u.openDataDirectory)
+		if u.text.upd.buttonOn {
+			u.hit(updateID, 444, 604, 208, 42, u.onUpdateButton)
+		}
 	}
-	u.button(directoryID, "打开数据目录", "arrow-up-right", 276, 550, 152, 40, uiNormal, true)
+	u.button(directoryID, "打开数据目录", "arrow-up-right", 276, 604, 156, 42, uiNormal, true)
+	u.button(updateID, u.text.upd.buttonText, "download", 444, 604, 208, 42, u.text.upd.buttonStyle, u.text.upd.buttonOn)
 
 	u.card(692, 82, 560, 694, 16)
 	u.label("活动记录", 712, 102, 520, 36, 23, 700, uiText, 0)

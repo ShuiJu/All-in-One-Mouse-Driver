@@ -109,6 +109,10 @@ func TestVisibleButBackgroundedDisablesPollingTimerAndWatchBattery(t *testing.T)
 	// Visible on second monitor / covered by borderless fullscreen game, NOT foreground!
 	e.SetVisible(true)
 	e.SetForeground(false)
+	select {
+	case <-e.wake:
+	default:
+	}
 
 	notified := make(chan struct{}, 16)
 	e.SetNotify(func() {
@@ -128,11 +132,14 @@ func TestVisibleButBackgroundedDisablesPollingTimerAndWatchBattery(t *testing.T)
 	// Rule 1: DevicesChanged and NotifyMouseActivity must NEVER poll battery when backgrounded.
 	e.DevicesChanged()
 	awaitEngineTestValue(t, notified, "background device change")
+	e.io.Lock()
 	e.mu.Lock()
 	e.recoveryTargets["op1"] = true
 	e.recoveryPending.Store(true)
 	e.mu.Unlock()
-	if !e.NotifyMouseActivity("op1", "") {
+	queued := e.NotifyMouseActivity("op1", "")
+	e.io.Unlock()
+	if !queued {
 		t.Fatal("expected activity to be queued")
 	}
 	awaitEngineTestValue(t, notified, "background activity")

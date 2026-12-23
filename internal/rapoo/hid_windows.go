@@ -144,17 +144,29 @@ func ReadBattery(d DeviceInfo) (percent int, charging *bool, err error) {
 }
 
 func ReadSettings(d DeviceInfo) (Settings, error) {
-	return readDeviceSettings(d, nil)
+	return readDeviceSettings(d, nil, false)
+}
+
+// ReadSettingsOpt reads current settings and optionally includes VT3s optical-mod registers.
+func ReadSettingsOpt(d DeviceInfo, includeOptical bool) (Settings, error) {
+	return readDeviceSettings(d, nil, includeOptical)
 }
 
 // ReadSettingsAndModes reads current settings and inactive rate slots in one session.
 func ReadSettingsAndModes(d DeviceInfo) (Settings, ModeBank, error) {
 	var bank ModeBank
-	s, err := readDeviceSettings(d, &bank)
+	s, err := readDeviceSettings(d, &bank, false)
 	return s, bank, err
 }
 
-func readDeviceSettings(d DeviceInfo, bank *ModeBank) (s Settings, err error) {
+// ReadSettingsAndModesOpt reads settings, inactive rate slots, and optionally optical-mod registers.
+func ReadSettingsAndModesOpt(d DeviceInfo, includeOptical bool) (Settings, ModeBank, error) {
+	var bank ModeBank
+	s, err := readDeviceSettings(d, &bank, includeOptical)
+	return s, bank, err
+}
+
+func readDeviceSettings(d DeviceInfo, bank *ModeBank, includeOptical bool) (s Settings, err error) {
 	m := modelFor(d.PID)
 	err = withDevice(d, func(command exchange) error {
 		l, layoutErr := layoutFor(m, command)
@@ -162,7 +174,7 @@ func readDeviceSettings(d DeviceInfo, bank *ModeBank) (s Settings, err error) {
 			return layoutErr
 		}
 		var readErr error
-		s, readErr = readSettings(m, l, command, bank)
+		s, readErr = readSettingsOpt(m, l, command, bank, includeOptical)
 		return readErr
 	})
 	return s, err

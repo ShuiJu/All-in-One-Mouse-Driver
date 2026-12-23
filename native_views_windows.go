@@ -42,6 +42,7 @@ type uiSceneText struct {
 	programs                   [8]uiProgramText
 	tuningSummary              []string
 	inputs                     [uiEditCount]string
+	upd                        uiUpdateSceneText
 }
 
 type uiProfileText struct{ id, bound string }
@@ -54,7 +55,7 @@ func isDeviceView(view string) bool {
 func (u *nativeUI) navEnabled(view string) bool {
 	if view == "rt" {
 		d := u.selectedDevice()
-		return d != nil && d.Brand == "rapoo" && rapoo.SupportsRT(d.MousePID)
+		return d != nil && d.Brand == "rapoo" && (rapoo.SupportsRT(d.MousePID) || u.config.OpticalModEnabled(*d))
 	}
 	return !isDeviceView(view) || u.selectedDevice() != nil
 }
@@ -82,6 +83,14 @@ func (u *nativeUI) layout() {
 	}
 	if u.view == "home" {
 		u.selectHomeDevice()
+	}
+	if u.view == "rt" && !u.navEnabled("rt") {
+		if u.selectedDevice() != nil {
+			u.view = "parameters"
+		} else {
+			u.view = "home"
+		}
+		u.menuID = ""
 	}
 	u.text = uiSceneText{}
 	u.text.activeProfile = u.activeProfileName()
@@ -191,6 +200,9 @@ func (u *nativeUI) paintShell() {
 	u.rectFill(14, 688, 200, 1, uiDivider)
 	page := uiPages[5]
 	u.navItem(page.id, page.hitID, page.title, page.icon, 698, 40)
+	if !u.building && u.updateAvailable() {
+		u.dot(196, 698+20, 4, uiGreen)
+	}
 	if u.building && !u.busy {
 		u.hit("nav:quit", 14, 746, 200, 38, u.quit)
 	}

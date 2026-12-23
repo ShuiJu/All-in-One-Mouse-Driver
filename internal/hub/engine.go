@@ -89,6 +89,10 @@ type settingsReader interface {
 	ReadSettings(Device) (Parameters, error)
 }
 
+type opticalSettingsReader interface {
+	ReadSettingsOpt(Device, bool) (Parameters, error)
+}
+
 type identityRefresher interface {
 	RefreshIdentity(Device) Device
 }
@@ -420,6 +424,16 @@ func (e *Engine) updateConfig(c Config, draft bool) error {
 	if err := SaveConfig(e.path, c); err != nil {
 		return err
 	}
+	for id := range e.state.Config.DeviceOpticalMod {
+		if e.state.Config.DeviceOpticalMod[id] != c.DeviceOpticalMod[id] {
+			delete(e.last, id)
+		}
+	}
+	for id := range c.DeviceOpticalMod {
+		if e.state.Config.DeviceOpticalMod[id] != c.DeviceOpticalMod[id] {
+			delete(e.last, id)
+		}
+	}
 	e.state.Config = c
 	e.invalidateDriftLocked()
 	e.configChanged = true
@@ -638,6 +652,7 @@ func (e *Engine) stepWithRefresh(force, periodic bool) bool {
 	nextTargets := make(map[string]bool, len(e.recoveryTargets))
 	auto := e.state.Config.AutoEnabled
 	reader, _ := e.hw.(settingsReader)
+	optReader, _ := e.hw.(opticalSettingsReader)
 	refresher, _ := e.hw.(identityRefresher)
 	configChanged := e.configChanged
 	e.configChanged = false
@@ -705,6 +720,7 @@ func (e *Engine) stepWithRefresh(force, periodic bool) bool {
 			continue
 		}
 		p, kind := e.state.Config.Resolve(*d, proc)
+		p = effectiveParameters(e.state.Config, *d, p)
 		if fgErr != nil && hadOld {
 			kind = old.Profile
 		}
@@ -731,6 +747,9 @@ func (e *Engine) stepWithRefresh(force, periodic bool) bool {
 		readSettings := func() (Parameters, error) {
 			if freshObservation {
 				return *observed, nil
+			}
+			if d.Brand == "rapoo" && optReader != nil {
+				return optReader.ReadSettingsOpt(*d, e.state.Config.OpticalModEnabled(*d))
 			}
 			return reader.ReadSettings(*d)
 		}
@@ -798,6 +817,7 @@ func (e *Engine) stepWithRefresh(force, periodic bool) bool {
 			readObserved(actual)
 			observed, freshObservation = d.Applied, true
 			p, _ = e.state.Config.Resolve(*d, proc)
+			p = effectiveParameters(e.state.Config, *d, p)
 		}
 		// A refresh alone observes. A simultaneous configuration, foreground,
 		// or reconnect event may still require an automatic write.
@@ -1073,10 +1093,15 @@ func settingsSummary(brand string, p Parameters) string {
 		if p.Sleep != 0 {
 			sleep = fmt.Sprintf("休眠 %d 分钟", p.Sleep/60)
 		}
+		parts := make([]string, 0, 3)
 		if p.Poll != 0 {
-			return fmt.Sprintf("%d Hz · %s", p.Poll, sleep)
+			parts = append(parts, fmt.Sprintf("%d Hz", p.Poll))
 		}
-		return sleep
+		if p.RapooOptical.Set && p.RapooOptical.KeyScanHz > 0 {
+			parts = append(parts, fmt.Sprintf("扫描 %d Hz", p.RapooOptical.KeyScanHz))
+		}
+		parts = append(parts, sleep)
+		return strings.Join(parts, " · ")
 	}
 	if brand != "moondrop" {
 		return fmt.Sprintf("%d Hz", p.Poll)
@@ -1123,7 +1148,7 @@ func (e *Engine) ApplyManual(id, kind string) error {
 			}
 		}
 		p, _ := e.state.Config.Find(kind)
-		params := p.ForDevice(*d)
+		params := effectiveParameters(e.state.Config, *d, p.ForDevice(*d))
 		if err := e.hw.Apply(*d, params); err != nil {
 			delete(e.recoveryTargets, id)
 			delete(e.recoveryLastNano, id)

@@ -222,7 +222,14 @@ func (u *nativeUI) tuningChoiceSurface(id string, x, y, w, h int, selected, enab
 func (u *nativeUI) tuningSummary(p hub.Parameters) {
 	const y = 630
 	if u.building {
-		u.text.tuningSummary = tuningSummaryText(u.brand, p)
+		items := tuningSummaryText(u.brand, p)
+		if d := u.selectedDevice(); d != nil && u.config.OpticalModEnabled(*d) {
+			opt := effectiveOpticalSettings(p.RapooOptical)
+			if opt.KeyScanHz > 0 {
+				items = append(items, fmt.Sprintf("扫描 %d Hz", opt.KeyScanHz))
+			}
+		}
+		u.text.tuningSummary = items
 		return
 	}
 	u.card(256, y, 996, 132, 16)

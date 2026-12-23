@@ -6,9 +6,9 @@
 
 ## 一、 V0.2.5 自动测试与性能基准
 
-- **静态检查与自动测试**：`go vet ./...` 与 `go test -count=1 ./...` 均通过（`TestLiveIdentity` 默认跳过）。覆盖鼠标休眠恢复与同型号接收器隔离、OP1w 无线握手与改速读回、MOONDROP 离线短路与前台恢复、严格前台同步策略并发单测（可见但非前台零轮询/零定时器/零监听、前台 45 秒周期刷新仅限耳机且隔离鼠标、前后台高频切换无 `WatchBattery` 泄漏）、雷柏 VT2 RT 增量射频差异下发单测（RT 未变时零 RT 读写、单字段仅触达对应地址、同模式名切回报率仍校验目标槽位、基线为空全量核对）、HID 读回与模拟写入校验、并发快照、品牌独立绑定、DPI 裁剪和原生 `EDIT` 草稿校验。
-- **渲染基准**：Windows amd64、Intel Core Ultra 9 290HX Plus，逻辑画布 1280×800。运行 `go test -run='^$' -bench=BenchmarkObsidianViews -benchmem .`，六页、`"rt"` 页、滚动下拉及全品牌（含雷柏 `rapoo-performance`、`rapoo-parameters`、`rapoo-rt-travel`、`rapoo-rt-rapid`、`rapoo-rt-vibration`、`rapoo-rt-sound`）共 **26 个** `/render` 子基准均为 **`0 B/op`、`0 allocs/op`**；该结论不含布局阶段。
-- **隔离 UI 验证**：使用 `build/MouseHub.V0.2.5.exe` 运行 `tools/capture-qa.ps1` 生成 **29 张**实窗截图，覆盖六页、下拉与滚动、4000 Hz 限制态、五品牌画面（含 MOONDROP 增益/配置下拉、雷柏 VT3s 参数页及 VT2 RT 首页/性能/参数与四个「按键触发」子页），`05-settings.png` 的「关于应用」显示 `V0.2.5`。此模式使用模拟设备，不访问实机硬件。
+- **静态检查与自动测试**：`go vet ./...`、`go test -count=1 ./...` 及 `go test -count=5 ./internal/hub` 均通过（`TestLiveIdentity` 默认跳过）。新增覆盖 VT3s 光微动改装协议层（硬件标识 `0x0058` 拒绝、写中途切槽 `0x010C` 中止、动态槽位、关闭态零额外读写、防钳位 `3 -> 6` 回拨与 0 I/O diff、释放安全写序且按下时间不变、`ParseLiveStatus`）、Hub 层 `DeviceOpticalMod` 门控与缓存失效、VT3s 光微动交互 UI 与安全回退，以及 `internal/updater` 版本比较、`httptest` 检查（`asset.digest` / 正文回退 / draft 与 prerelease 过滤 / HTTP 错误）、下载校验（SHA-256 / `MZ` 头 / 预检失败自动清理）、`swapExecutable` 原子替换回滚与 `.old` 清理边界；并修复了 `TestVisibleButBackgroundedDisablesPollingTimerAndWatchBattery` 的时序竞态。
+- **渲染基准**：Windows amd64、Intel Core Ultra 9 290HX Plus，逻辑画布 1280×800。运行 `go test -run='^$' -bench=BenchmarkObsidianViews -benchmem -benchtime=100ms .`，六页、`"rt"` 页、滚动下拉及全品牌（含雷柏 VT2 RT 与新增 `rapoo-vt3s-optical`）共 **27 个** `/render` 子基准均为 **`0 B/op`、`0 allocs/op`**；该结论不含布局阶段。
+- **隔离 UI 验证**：使用临时构建的 `build/MouseHub-qa-check.exe`（完成后已删除，未覆盖运行中 `build/MouseHub.exe`）运行 `tools/capture-qa.ps1` 生成 **30 张**实窗截图，新增 `rapoo-vt3s-optical.png`，更新 `rapoo-vt3s-parameters.png`（对称 `无线休眠` + `光微动改装` 卡片）及 `05-settings.png`（扩展后的「关于应用」含 `版本更新` 行与 `检查更新` 按钮，显示 `V0.2.5`）。此模式使用模拟设备且不联网、不访问实机硬件。
 - **托盘空闲采样**：同一 V0.2.5 QA 进程从配置页可见到收进托盘。CPU 百分比以单个逻辑核心为基准，资源值取各区间结束时的读数；原始数据见本地 `build/qa-phase3/idle-metrics.json`。
 
   | 指标 | 配置页可见 | 收进托盘 |
