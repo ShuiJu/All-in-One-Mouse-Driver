@@ -198,7 +198,7 @@ func TestLODNearestTickHoverAndClick(t *testing.T) {
 	}{{false, 328, 7}, {false, 329, 8}, {true, 499, 10}, {true, 500, 20}} {
 		u.state.Devices[0].GlassMode = tc.glass
 		u.layout()
-		p := point{int32(tc.x), 445}
+		p := point{int32(tc.x), 476}
 		u.moveHover(p)
 		if id := fmt.Sprintf("lod:tick:%d", tc.value); !u.hot(id) {
 			t.Fatalf("X=%d (Glass Mode=%v): hovered %q, want %q", tc.x, tc.glass, u.hoverID, id)
@@ -232,7 +232,7 @@ func TestScaledHitGeometry(t *testing.T) {
 			u.navigate("parameters")
 			for _, tc := range []struct{ boundary, left, right int }{{329, 7, 8}, {367, 8, 9}} {
 				for side, want := range []int{tc.left, tc.right} {
-					p := point{u.x(tc.boundary) + int32(side) - 1, u.y(445)}
+					p := point{u.x(tc.boundary) + int32(side) - 1, u.y(476)}
 					if !u.pressAt(p) || u.pressID != fmt.Sprintf("lod:tick:%d", want) {
 						t.Fatalf("scaled LOD boundary %v hit %q, want %d", p, u.pressID, want)
 					}
@@ -538,7 +538,6 @@ func BenchmarkObsidianViews(b *testing.B) {
 		}
 		bench("moondrop-"+page.id, page.id, "", "moondrop")
 	}
-	bench("moondrop-mic-gain-popup-scrolled", "parameters", "micGain", "moondrop")
 	benchRapoo := func(name, view, tab string) {
 		b.Run(name, func(b *testing.B) {
 			for _, rebuild := range []bool{false, true} {

@@ -224,29 +224,29 @@ func (u *nativeUI) viewRapooPerformance(p hub.Parameters) {
 	}
 
 	// Row 3 dual cards: RF Power & Radio Protocol.
-	u.tuningCard("无线射频策略", "按需节能或持续满功率输出", 256, 428, 488, 182)
+	u.tuningCard("无线射频策略", "", 256, 428, 488, 182)
 	for i, option := range rapooRFPowerOptions {
 		ox := 280 + i*226
 		enabled := !u.busy
 		if u.building && enabled {
 			val := option.id
-			u.hit(option.hitID, ox, 528, 214, 52, func() {
+			u.hit(option.hitID, ox, 518, 214, 52, func() {
 				u.change(func() { u.parameters().RFPower = val })
 			})
 		}
-		u.button(option.hitID, option.label, "", ox, 528, 214, 52, tuningStyle(p.RFPower == option.id), enabled)
+		u.button(option.hitID, option.label, "", ox, 518, 214, 52, tuningStyle(p.RFPower == option.id), enabled)
 	}
-	u.tuningCard("通讯协议", "切换 2.4 GHz 接收器无线协议", 764, 428, 488, 182)
+	u.tuningCard("通讯协议", "", 764, 428, 488, 182)
 	for i, option := range rapooProtocolOptions {
 		ox := 788 + i*226
 		enabled := !u.busy
 		if u.building && enabled {
 			val := option.id
-			u.hit(option.hitID, ox, 528, 214, 52, func() {
+			u.hit(option.hitID, ox, 518, 214, 52, func() {
 				u.change(func() { u.parameters().RadioProtocol = val })
 			})
 		}
-		u.button(option.hitID, option.label, "", ox, 528, 214, 52, tuningStyle(p.RadioProtocol == option.id), enabled)
+		u.button(option.hitID, option.label, "", ox, 518, 214, 52, tuningStyle(p.RadioProtocol == option.id), enabled)
 	}
 
 	u.tuningSummary(p)
@@ -256,10 +256,9 @@ func (u *nativeUI) viewRapooParameters(p hub.Parameters) {
 	// Top-left: Motion Sync toggle card matching site-wide pattern.
 	const msID = "motionSync"
 	u.card(256, 88, 488, 132, 16)
-	u.label("移动同步", 280, 106, 90, 32, 21, uiBold, uiText, 0)
+	u.label("移动同步", 280, 138, 90, 32, 21, uiBold, uiText, 0)
 	_, rapooColor := deviceBrandVisual("rapoo")
-	u.label("Motion Sync", 378, 108, 132, 30, 13, 600, rapooColor, 0)
-	u.label("对齐传感器采样与回报脉冲，提升微调与跟枪平滑度", 280, 143, 364, 24, 13, 400, uiMuted, 0)
+	u.label("Motion Sync", 378, 140, 132, 30, 13, 600, rapooColor, 0)
 	if u.building && !u.busy {
 		u.hit(msID, 666, 132, 62, 44, func() {
 			u.change(func() {
@@ -271,7 +270,7 @@ func (u *nativeUI) viewRapooParameters(p hub.Parameters) {
 	}
 	u.switchTrack(msID, 674, 142, 46, 24, p.MotionSyncSet && p.MotionSync, !u.busy)
 
-	// Bottom-left: LOD card with safe selectedDevice() lookup, capsule, dropdown & 11-tick ruler.
+	// Bottom-left: LOD card with safe selectedDevice() lookup, capsule & 11-tick ruler.
 	minLOD := 10
 	if d := u.selectedDevice(); d != nil {
 		minLOD = rapoo.MinLOD(d.MousePID)
@@ -285,16 +284,10 @@ func (u *nativeUI) viewRapooParameters(p hub.Parameters) {
 		} else {
 			u.text.rapoo.lodChip = "—"
 		}
-		if !u.busy {
-			u.registerDropdown("lod", 280, 336, 440, 48, len(values), max(lodIndex, 0),
-				func(i int) string { return lodLabels[values[i]].label },
-				func(i int) { u.setLOD(values[i]) })
-		}
 	}
-	u.tuningCard("静默高度", "抬起脱离桌面后停止追踪的高度", 256, 240, 488, 368)
+	u.tuningCard("静默高度", "", 256, 240, 488, 368)
 	u.chip(u.text.rapoo.lodChip, 648, 260, 72, 28, uiAccentHover, uiSelectedBG)
-	u.dropdown("lod", u.text.rapoo.lodChip, 280, 336, 440, 48, !u.busy)
-	u.tuningLODRuler(280, 408, 440, values, lodIndex)
+	u.tuningLODRuler(280, 401, 440, values, lodIndex)
 
 	// Right: Wireless sleep card (plus Optical Mod card for VT3s).
 	const key = "rapooSleep"
@@ -314,12 +307,12 @@ func (u *nativeUI) viewRapooParameters(p hub.Parameters) {
 	}
 	d := u.selectedDevice()
 	if d != nil && rapoo.SupportsOpticalMod(d.MousePID) {
-		u.tuningCard("无线休眠", "静止达到设定时长后自动进入低功耗休眠", 764, 88, 488, 368)
+		u.tuningCard("无线休眠", "", 764, 88, 488, 368)
 		u.chip(u.text.rapoo.sleepChip, 1090, 108, 138, 28, uiAccentHover, uiSelectedBG)
-		u.label("快捷时长", 788, 194, 440, 28, 14, 600, uiText, 0)
-		u.tuningPresets(key, 788, 232, rapooSleepPresets[:], p.Sleep, !u.busy, func(p *hub.Parameters, seconds int) { p.Sleep = seconds })
-		u.line(788, 314, 1228, 314, 1, uiDivider)
-		u.tuningCustomDuration(key, "分钟", 0, p.Sleep/60, 788, 350, 48, !u.busy)
+		u.label("快捷时长", 788, 191, 440, 28, 14, 600, uiText, 0)
+		u.tuningPresets(key, 788, 231, rapooSleepPresets[:], p.Sleep, !u.busy, func(p *hub.Parameters, seconds int) { p.Sleep = seconds })
+		u.line(788, 315, 1228, 315, 1, uiDivider)
+		u.tuningCustomDuration(key, "分钟", 0, p.Sleep/60, 788, 354, 48, !u.busy)
 
 		const opticalID = "rapooOpticalMod"
 		u.card(764, 476, 488, 132, 16)
@@ -348,12 +341,12 @@ func (u *nativeUI) viewRapooParameters(p hub.Parameters) {
 		}
 		u.switchTrack(opticalID, 1182, 530, 46, 24, enabled, !u.busy)
 	} else {
-		u.tuningCard("无线休眠", "静止达到设定时长后自动进入低功耗休眠", 764, 88, 488, 520)
+		u.tuningCard("无线休眠", "", 764, 88, 488, 520)
 		u.chip(u.text.rapoo.sleepChip, 1090, 108, 138, 28, uiAccentHover, uiSelectedBG)
-		u.label("快捷时长", 788, 228, 440, 28, 14, 600, uiText, 0)
-		u.tuningPresets(key, 788, 270, rapooSleepPresets[:], p.Sleep, !u.busy, func(p *hub.Parameters, seconds int) { p.Sleep = seconds })
-		u.line(788, 378, 1228, 378, 1, uiDivider)
-		u.tuningCustomDuration(key, "分钟", 0, p.Sleep/60, 788, 454, 48, !u.busy)
+		u.label("快捷时长", 788, 234, 440, 28, 14, 600, uiText, 0)
+		u.tuningPresets(key, 788, 276, rapooSleepPresets[:], p.Sleep, !u.busy, func(p *hub.Parameters, seconds int) { p.Sleep = seconds })
+		u.line(788, 392, 1228, 392, 1, uiDivider)
+		u.tuningCustomDuration(key, "分钟", 0, p.Sleep/60, 788, 462, 48, !u.busy)
 	}
 
 	u.tuningSummary(p)
@@ -699,7 +692,7 @@ func (u *nativeUI) viewRapooVT3sOptical(p hub.Parameters) {
 	u.label("按键扫描率", 280, 106, 120, 32, 21, uiBold, uiText, 0)
 	u.label("Key Scan", 404, 108, 120, 30, 13, 600, rapooColor, 0)
 	u.rtChip(u.text.rapoo.opticalScanChip, 1132, 108, 96, true)
-	u.label("固件检测按键状态的频率，独立于 USB 回报率（高档位略增功耗）", 280, 141, 760, 24, 13, 400, uiMuted, 0)
+	u.label("固件检测按键状态的频率，独立于 USB 回报率", 280, 141, 760, 24, 13, 400, uiMuted, 0)
 	const scanSlotX, scanSlotY, scanSlotW, scanSlotH = 280, 174, 948, 66
 	u.round(scanSlotX, scanSlotY, scanSlotW, scanSlotH, 14, uiInputBG, uiInputBorder)
 	const scanCellW = scanSlotW / len(rapooOpticalScans)
@@ -721,7 +714,7 @@ func (u *nativeUI) viewRapooVT3sOptical(p hub.Parameters) {
 		u.rapooSegmentOption(option.hitID, option.label, ox, oy, ow, oh, 17, true, opt.KeyScanHz == option.hz, enabled)
 	}
 
-	// Row 2 Left: 8ms floor switch & restore defaults.
+	// Row 2 Left: 8ms floor switch & status box.
 	u.tuningCard("解除 8ms 释放下限", "关闭固件强制 8ms 释放保护，使右侧低延迟档位生效", 256, 280, 488, 330)
 	const lowDCID = "optical:lowDC"
 	if u.building && !u.busy {
@@ -736,35 +729,21 @@ func (u *nativeUI) viewRapooVT3sOptical(p hub.Parameters) {
 		})
 	}
 	u.switchTrack(lowDCID, 674, 302, 46, 24, opt.DisableReleaseFloor, !u.busy)
-	u.round(280, 386, 440, 94, 12, uiInputBG, uiInputBorder)
+	u.round(280, 428, 440, 112, 12, uiInputBG, uiInputBorder)
 	floorColor := uiMuted
 	if opt.DisableReleaseFloor {
 		floorColor = uiAccentHover
 	}
-	u.label("当前生效释放门槛", 300, 400, 180, 26, 13, 600, uiText, 0)
-	u.label(u.text.rapoo.opticalFloorValue, 480, 400, 220, 26, 14, uiBold, floorColor, dtRight)
-	u.label("仅限已换装光微动；若出现误双击或拖拽中断请调高档位", 300, 436, 400, 28, 12, 400, uiMuted, 0)
-	const restoreID = "optical:restore"
-	if u.building && !u.busy {
-		u.hit(restoreID, 280, 514, 208, 46, func() {
-			u.change(func() {
-				o := &u.parameters().RapooOptical
-				if !o.Set {
-					*o = defaultOpticalSettings()
-				}
-				o.KeyScanHz = 1000
-				o.DisableReleaseFloor = false
-			})
-		})
-	}
-	u.button(restoreID, "恢复原厂默认", "", 280, 514, 208, 46, uiNormal, !u.busy)
+	u.label("当前生效释放门槛", 300, 448, 180, 26, 13, 600, uiText, 0)
+	u.label(u.text.rapoo.opticalFloorValue, 480, 448, 220, 26, 14, uiBold, floorColor, dtRight)
+	u.label("仅限已换装光微动；若出现误双击或拖拽中断请调高档位", 300, 490, 400, 28, 12, 400, uiMuted, 0)
 
 	// Row 2 Right: 2x2 release debounce selector.
 	u.tuningCard("释放去抖时间", "确认松开前要求信号稳定的时长，不影响按下延迟", 764, 280, 488, 330)
 	u.rtChip(u.text.rapoo.opticalReleaseChip, 1132, 300, 96, opt.DisableReleaseFloor)
 	for i, option := range rapooOpticalReleases {
 		col, row := i%2, i/2
-		bx, by := 788+col*226, 386+row*76
+		bx, by := 788+col*226, 413+row*78
 		enabled := !u.busy
 		if u.building && enabled {
 			ms := option.ms
@@ -782,7 +761,6 @@ func (u *nativeUI) viewRapooVT3sOptical(p hub.Parameters) {
 		}
 		u.drawRTLevelButton(option.hitID, option.label, bx, by, 214, 64, opt.ReleaseDebounceMS == option.ms, !opt.DisableReleaseFloor, enabled)
 	}
-	u.label("建议先试 4 ms，确认无误双击或断拖后再下调", 788, 544, 440, 24, 12, 400, uiMuted, 0)
 
 	// Row 3: Summary chips.
 	u.card(256, 630, 996, 132, 16)

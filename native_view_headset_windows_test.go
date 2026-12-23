@@ -87,7 +87,7 @@ func bgraHeadsetPixel(rgb uint32) renderPixel {
 	return renderPixel{byte(rgb), byte(rgb >> 8), byte(rgb >> 16), 255}
 }
 
-func TestHeadsetGainRulerAndPopup(t *testing.T) {
+func TestHeadsetGainRuler(t *testing.T) {
 	u := uiFixture("parameters", "moondrop")
 	u.layout()
 	var lastRight int32
@@ -109,30 +109,10 @@ func TestHeadsetGainRulerAndPopup(t *testing.T) {
 	if p := u.tuningParameters(); !p.MicGainEnabled || p.MicGain != 3 {
 		t.Fatalf("ruler did not enable a custom positive gain: %+v", p)
 	}
-	clickTuningControl(t, u, "micGain")
-	d := u.activeDropdown()
-	if d == nil || d.count != 16 || d.current != 3 || len(u.popupHits) != uiMenuMax || d.label(0) != "0 dB" || d.label(15) != "+15 dB" {
-		t.Fatalf("unexpected gain popup: %+v, %d visible rows", d, len(u.popupHits))
-	}
-	if _, y, _, h := d.panel(); y < uiMenuTop || y+h > uiMenuBottom {
-		t.Fatalf("gain popup escaped its canvas area: y=%d, h=%d", y, h)
-	}
-	u.scrollPopup(-120)
-	u.scrollPopup(-120)
-	u.scrollPopup(-120)
-	u.scrollPopup(-120)
-	u.scrollPopup(-120) // extra notch must clamp at the last page
-	last := u.popupHits[len(u.popupHits)-1]
-	if u.menuScroll != d.maxScroll() || last.row != 16 {
-		t.Fatalf("wheel did not reach or clamp at +15 dB: scroll=%d, last=%d", u.menuScroll, last.row-1)
-	}
-	p := point{(last.area.L + last.area.R) / 2, (last.area.T + last.area.B) / 2}
-	if !u.pressAt(p) {
-		t.Fatal("could not press scrolled gain option")
-	}
-	u.mouseUp(p)
-	if p := u.tuningParameters(); u.menuID != "" || !p.MicGainEnabled || p.MicGain != 15 {
-		t.Fatalf("selecting scrolled option left menu %q and settings %+v", u.menuID, p)
+	for _, h := range u.hits {
+		if h.id == "micGain" {
+			t.Fatal("removed micGain dropdown is still registered")
+		}
 	}
 }
 

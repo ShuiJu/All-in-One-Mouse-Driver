@@ -101,7 +101,6 @@ const (
 	qaNoPopup = iota
 	qaLODPopup
 	qaProfilePopup
-	qaMicGainPopup
 )
 
 var winDefWindow = user32.NewProc("DefWindowProcW")
@@ -460,8 +459,6 @@ func nativeWndProc(hwnd, msg, wp, lp uintptr) uintptr {
 			u.toggleDropdown("lod")
 		case qaProfilePopup:
 			u.toggleDropdown("header:profile")
-		case qaMicGainPopup:
-			u.toggleDropdown("micGain")
 		}
 		if u.activeDropdown() != nil {
 			return 1

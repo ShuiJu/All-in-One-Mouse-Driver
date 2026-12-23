@@ -231,10 +231,10 @@ func TestRapooVT3sOpticalToggleAndControls(t *testing.T) {
 	if got := u.tuningParameters().RapooOptical; !got.DisableReleaseFloor || got.ReleaseDebounceMS != 2 {
 		t.Fatalf("release:2 did not lift floor and set 2ms: %+v", got)
 	}
-	// Restore defaults sets 1000 Hz + enables 8ms floor while preserving ReleaseDebounceMS.
-	clickTuningControl(t, u, "optical:restore")
-	if got := u.tuningParameters().RapooOptical; got.KeyScanHz != 1000 || got.DisableReleaseFloor || got.ReleaseDebounceMS != 2 {
-		t.Fatalf("restore = %+v, want KeyScanHz=1000 DisableReleaseFloor=false ReleaseDebounceMS=2", got)
+	for _, h := range u.hits {
+		if h.id == "optical:restore" {
+			t.Fatal("removed optical:restore button is still registered")
+		}
 	}
 
 	// Disabling optical mod while on "rt" safely redirects back to "parameters".

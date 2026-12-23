@@ -14,8 +14,8 @@ const maxMicGain = moondrop.MaxMicGain
 var errMicGainRange = errors.New("麦克风数字增益需在 0–15 dB 之间")
 
 var headsetModes = [...]tuningMode{
-	{hitID: "micENC:off", title: "原声拾音", focus: "直通收音 · 自然声场", description: "关闭环境降噪算法，完整保留人声细节与空间感"},
-	{hitID: "micENC:on", title: "双麦降噪", focus: "Dual-Mic ENC · 通话消噪", description: "双麦波束抑制键盘敲击、风扇与环境底噪"},
+	{hitID: "micENC:off", title: "原声拾音"},
+	{hitID: "micENC:on", title: "双麦降噪"},
 }
 
 var headsetGainPresets = [...]int{0, 5, 10, 15}
@@ -227,12 +227,6 @@ func (u *nativeUI) updateHeadsetGainPreview() {
 	p := u.tuningParameters()
 	u.previewHeadsetGain(p, headsetCapabilities(u.selectedDevice()).canSetGain())
 	p.MicGain, p.MicGainEnabled = u.text.headset.gain, u.text.headset.gainOn
-	for i := range u.dropdowns {
-		if u.dropdowns[i].id == "micGain" {
-			u.dropdowns[i].current = p.MicGain
-			break
-		}
-	}
 	summary := headsetSummary(p)
 	copy(u.text.tuningSummary, summary[:])
 }
@@ -261,13 +255,8 @@ func (u *nativeUI) viewHeadsetParameters(p hub.Parameters) {
 	} else {
 		u.chip("已关闭", 628, 260, 92, 28, uiMuted, uiSub)
 	}
-	const x, y, w, h = 280, 340, 440, 46
-	if u.building && enabled {
-		u.registerDropdown("micGain", x, y, w, h, len(headsetGains), p.MicGain,
-			func(n int) string { return headsetGains[n].label }, func(n int) { u.setHeadsetGain(n, true) })
-	}
-	u.dropdown("micGain", headsetGains[p.MicGain].label, x, y, w, h, enabled)
-	u.headsetGainRuler(x, 444, w, p.MicGain, p.MicGainEnabled, enabled)
+	const x, w = 280, 440
+	u.headsetGainRuler(x, 401, w, p.MicGain, p.MicGainEnabled, enabled)
 
 	u.card(764, 88, 488, 210, 16)
 	u.label("自定义增益", 788, 106, 148, 42, 21, uiBold, uiText, 0)
