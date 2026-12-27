@@ -4,22 +4,22 @@
 
 ---
 
-## 一、 V0.2.6 自动测试与性能基准
+## 一、 V1.0.0 自动测试与性能基准
 
-- **静态检查与自动测试**：`go vet ./...`、`go test -count=1 ./...` 及 `go test -count=5 ./internal/hub` 均通过（`TestLiveIdentity` 默认跳过）。新增覆盖 VT3s 光微动改装协议层（硬件标识 `0x0058` 拒绝、写中途切槽 `0x010C` 中止、动态槽位、关闭态零额外读写、防钳位 `3 -> 6` 回拨与 0 I/O diff、释放安全写序且按下时间不变、`ParseLiveStatus`）、Hub 层 `DeviceOpticalMod` 门控与缓存失效、VT3s 光微动交互 UI 与安全回退，以及 `internal/updater` 版本比较、`httptest` 检查（`asset.digest` / 正文回退 / draft 与 prerelease 过滤 / HTTP 错误）、下载校验（SHA-256 / `MZ` 头 / 预检失败自动清理）、`swapExecutable` 原子替换回滚与 `.old` 清理边界；并修复了 `TestVisibleButBackgroundedDisablesPollingTimerAndWatchBattery` 的时序竞态。
-- **渲染基准**：Windows amd64、Intel Core Ultra 9 290HX Plus，逻辑画布 1280×800。运行 `go test -run='^$' -bench=BenchmarkObsidianViews -benchmem -benchtime=100ms .`，六页、`"rt"` 页、滚动下拉及全品牌（含雷柏 VT2 RT 与 `rapoo-vt3s-optical`）共 **26 个** `/render` 子基准均为 **`0 B/op`、`0 allocs/op`**；该结论不含布局阶段。
-- **隔离 UI 验证**：使用 `build/MouseHub.V0.2.6.exe` 运行 `tools/capture-qa.ps1` 生成 **29 张**实窗截图，覆盖精简重排后的五品牌界面、`rapoo-vt3s-optical.png`、`rapoo-vt3s-parameters.png` 及 `05-settings.png`（含「版本更新」行与「检查更新」按钮，显示 `V0.2.6`）。此模式使用模拟设备且不联网、不访问实机硬件。
-- **托盘空闲采样**：同一 V0.2.6 QA 进程从配置页可见到收进托盘。CPU 百分比以单个逻辑核心为基准，资源值取各区间结束时的读数；原始数据见本地 `build/qa-phase3/idle-metrics.json`。
+- **静态检查与自动测试**：`go vet ./...` 与 `go test -count=1 ./...` 全部通过（`TestLiveIdentity` 默认跳过）。新增覆盖硬件安全门控（冲突品牌零主动 HID 查询、离线/缓存设备手动写入拦截、失败恢复不绕过在线检查、进程枚举错误处理）、设备会话代次与睡眠唤醒、`visible && foregroundActive` 激活代次门控、Raw Input 恢复句柄正/负缓存（8000 次无关输入仅 1 次身份解析）、共享 Windows HID 枚举、Endgame 同会话观察复用、雷柏板载槽感知差异下发与 VT3s 光微动重连防钳位、`ConfigRevision` 无冲突合并与冲突拒绝、更新器可取消前台上下文/精确资产名/非空 SHA-256/`debug/pe` AMD64 校验/独占临时文件、单实例竞态与优雅退出、`cmd/verify` 隔离水月雨与原子恢复证据、`cmd/restore` 精确物理身份校验，以及 Tier A 的漂移对照、继承/独立覆盖、生效来源解析与设备级绑定、导入影响预览与选择性导入、设备诊断、程序筛选与下拉键盘导航、UI 文案与官方轨迹命名回归。
+- **渲染基准**：Windows amd64、Intel Core Ultra 9 290HX Plus，逻辑画布 1280×800。运行 `go test -run='^$' -bench=BenchmarkObsidianViews -benchmem -benchtime=100ms .`，共 **29 个** `/render` 子基准（含 `long-error-text/render`、`import-preview/render`）均为 **`0 B/op`、`0 allocs/op`**；该结论不含布局阶段。
+- **隔离 UI 验证**：使用 `build/MouseHub.V1.0.0.exe` 运行 `tools/capture-qa.ps1` 生成 **31 张**实窗截图，覆盖精简后的五品牌界面、设备信息与自动切换预览、设备诊断、程序筛选、`moondrop-mic-gain-popup.png`、`rapoo-vt3s-optical.png` 及 `05-settings.png`（显示 `V1.0.0`）。此模式使用模拟设备且不联网、不访问实机硬件。
+- **托盘空闲采样**：同一 V1.0.0 QA 进程从配置页可见到收进托盘。CPU 百分比以单个逻辑核心为基准，资源值取各区间结束时的读数；原始数据见本地 `build/qa-phase3/idle-metrics.json`。
 
   | 指标 | 配置页可见 | 收进托盘 |
   |---|---:|---:|
-  | 采样时长 | 5.022 秒 | 5.009 秒 |
+  | 采样时长 | 5.006 秒 | 5.004 秒 |
   | CPU 时间增量 | 0 ms（0%） | 0 ms（0%） |
-  | 工作集 | 54.08 MiB | 45.33 MiB |
-  | 私有内存 | 78.43 MiB | 69.60 MiB |
-  | 进程句柄数 | 308 | 308 |
-  | GDI 对象数 | 47 | 16 |
-  | USER 对象数 | 21 | 19 |
+  | 工作集 | 42.43 MiB | 38.61 MiB |
+  | 私有内存 | 66.69 MiB | 62.82 MiB |
+  | 进程句柄数 | 299 | 298 |
+  | GDI 对象数 | 50 | 18 |
+  | USER 对象数 | 20 | 18 |
   | `EDIT` 子窗口数 | 2 | 0 |
 
 ---
@@ -88,6 +88,6 @@ go run ./cmd/verify -brand endgame -out build/op1w-baseline.json
 
 ### 当前未覆盖边界
 
-1. **硬件覆盖边界**：PARO、GM01 Pro 无实机验证；GM01 仅实机只读；OP1w 4K v2 已由用户确认无线配置切换，但尚未执行 `-write` 全参数写入与基线恢复矩阵；未覆盖所有固件版本、手工反复热插拔及多天连续驻留压力测试。
+1. **硬件覆盖边界**：PARO、GM01 Pro 无实机验证；GM01 仅实机只读；OP1w 4K v2 已由用户确认无线配置切换，但尚未执行 `-write` 全参数写入与基线恢复矩阵；未覆盖所有固件版本、手工反复热插拔及多天连续驻留压力测试。**V1.0.0 的 Tier S / Tier A 重构与界面精简仅在自动测试与隔离 QA 中验证，尚未在实机硬件上复测。**
 2. **物理测量边界**：协议读回通过仅代表设备固件确认了目标档位，**不代表光学追踪轨迹、无线射频时延或真实 USB SOF/报告间隔已完成仪器量化实测**。
 3. **竞态检测边界**：生产构建不依赖 CGO；当前 Windows 验证环境没有可供 `-race` 使用的 C 编译器，未运行竞态检测。V0.2.2 静态检查与软件回归结论见 [代码审查报告](code-review.md)。
