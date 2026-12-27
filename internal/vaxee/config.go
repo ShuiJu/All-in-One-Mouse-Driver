@@ -34,13 +34,13 @@ const (
 )
 
 // ---------------- Trajectory ----------------
-// 追踪轨迹：顺滑 / 稳定
-// 抓包确认：cmd=0x13，byte3=0x02 表示“顺滑”，byte3=0x01 表示“稳定”。[1](https://maynoothuniversity-my.sharepoint.com/personal/shengwei_huang_2022_mumail_ie/Documents/Microsoft%20Copilot%20Chat%20Files/config.txt)
+// 追踪轨迹：顺滑灵敏/稳定易控
+// 抓包确认：cmd=0x13，byte3=0x02 表示“顺滑灵敏”，byte3=0x01 表示“稳定易控”。[1](https://maynoothuniversity-my.sharepoint.com/personal/shengwei_huang_2022_mumail_ie/Documents/Microsoft%20Copilot%20Chat%20Files/config.txt)
 type TrajectoryMode byte
 
 const (
-	TrajSmoothSensitive TrajectoryMode = 2 // 顺滑：0e a5 13 02 01 00 ... [1](https://maynoothuniversity-my.sharepoint.com/personal/shengwei_huang_2022_mumail_ie/Documents/Microsoft%20Copilot%20Chat%20Files/config.txt)
-	TrajStableControl   TrajectoryMode = 1 // 稳定：0e a5 13 01 01 00 ... [1](https://maynoothuniversity-my.sharepoint.com/personal/shengwei_huang_2022_mumail_ie/Documents/Microsoft%20Copilot%20Chat%20Files/config.txt)
+	TrajSmoothSensitive TrajectoryMode = 2 // 顺滑灵敏：0e a5 13 02 01 00 ... [1](https://maynoothuniversity-my.sharepoint.com/personal/shengwei_huang_2022_mumail_ie/Documents/Microsoft%20Copilot%20Chat%20Files/config.txt)
+	TrajStableControl   TrajectoryMode = 1 // 稳定易控：0e a5 13 01 01 00 ... [1](https://maynoothuniversity-my.sharepoint.com/personal/shengwei_huang_2022_mumail_ie/Documents/Microsoft%20Copilot%20Chat%20Files/config.txt)
 )
 
 func parseTraj(s string) (TrajectoryMode, error) {

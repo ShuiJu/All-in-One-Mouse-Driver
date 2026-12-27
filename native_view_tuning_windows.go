@@ -44,9 +44,13 @@ var (
 		{"standard", "mode:standard", "标准模式"},
 		{"competitive", "mode:competitive", "竞技模式"},
 	}
-	trajectoryModes = [...]tuningMode{
-		{"smooth", "trajectory:smooth", "顺滑"},
-		{"stable", "trajectory:stable", "稳定"},
+	lamzuTrajectories = [...]tuningMode{
+		{"smooth", "trajectory:smooth", "顺滑轨迹"},
+		{"stable", "trajectory:stable", "稳定轨迹"},
+	}
+	vaxeeTrajectories = [...]tuningMode{
+		{"smooth", "trajectory:smooth", "顺滑灵敏"},
+		{"stable", "trajectory:stable", "稳定易控"},
 	}
 	pollOptions = [...]struct {
 		rate   int
@@ -448,7 +452,7 @@ func (u *nativeUI) viewLamzuParameters(p hub.Parameters) {
 	if status, fg, bg := lamzuTrajectoryStatus(u.selectedDevice(), supported); status != "" {
 		u.chip(status, 590, 260, 130, 28, fg, bg)
 	}
-	for i, option := range trajectoryModes {
+	for i, option := range lamzuTrajectories {
 		const y, w, h = 320, 214, 136
 		x := 280 + i*226
 		enabled := supported && !u.busy
@@ -485,7 +489,7 @@ func lamzuTrajectoryStatus(d *hub.Device, supported bool) (string, uint32, uint3
 
 func (u *nativeUI) viewVaxeeParameters(p hub.Parameters) {
 	u.tuningCard("追踪轨迹", 256, 240, 996, 368)
-	for i, option := range trajectoryModes {
+	for i, option := range vaxeeTrajectories {
 		const y, w, h = 320, 466, 252
 		x := 280 + i*(w+16)
 		u.registerTrajectory(option.hitID, option.id, x, y, w, h, !u.busy)
