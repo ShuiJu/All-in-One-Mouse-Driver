@@ -138,7 +138,7 @@ func (u *nativeUI) maybeAutoCheckUpdate() {
 func (u *nativeUI) startCheckUpdate() {
 	if qaMode {
 		u.upd.phase = updateError
-		u.upd.statusText = "UI 验证模式不联网检查"
+		u.upd.statusText = "测试模式下不检查更新"
 		u.layout()
 		return
 	}
@@ -152,7 +152,8 @@ func (u *nativeUI) startCheckUpdate() {
 		info, hasUpdate, err := u.upd.client.CheckLatest(task.ctx, appVersion)
 		switch {
 		case err != nil:
-			task.send(uiUpdateNotice{phase: updateError, message: err.Error()})
+			log.Printf("Check for updates: %v", err)
+			task.send(uiUpdateNotice{phase: updateError, message: "无法检查更新，请稍后重试"})
 		case hasUpdate && info != nil:
 			task.send(uiUpdateNotice{phase: updateAvailable, info: info})
 		default:
@@ -171,7 +172,7 @@ func (u *nativeUI) onUpdateButton() {
 
 func (u *nativeUI) startInstallUpdate() {
 	if qaMode {
-		u.upd.statusText = "UI 验证模式不执行更新"
+		u.upd.statusText = "测试模式下不安装更新"
 		u.layout()
 		return
 	}
@@ -179,7 +180,7 @@ func (u *nativeUI) startInstallUpdate() {
 		return
 	}
 	if u.dirty {
-		u.fail(fmt.Errorf("请先保存或重置更改后再更新"))
+		u.fail(fmt.Errorf("请先保存或重置更改"))
 		return
 	}
 	info := *u.upd.latest
@@ -188,14 +189,16 @@ func (u *nativeUI) startInstallUpdate() {
 		defer u.upd.workers.Done()
 		exe, err := os.Executable()
 		if err != nil {
-			task.send(uiUpdateNotice{phase: updateError, message: "无法定位当前程序：" + err.Error()})
+			log.Printf("Locate executable: %v", err)
+			task.send(uiUpdateNotice{phase: updateError, message: "找不到当前程序，请重启后再更新"})
 			return
 		}
 		staged, err := updater.DownloadAndStage(task.ctx, &u.upd.client, info, exe, func(done, total int64) {
 			task.send(uiUpdateNotice{phase: updateDownloading, done: done, total: total})
 		})
 		if err != nil {
-			task.send(uiUpdateNotice{phase: updateError, message: err.Error()})
+			log.Printf("Stage update: %v", err)
+			task.send(uiUpdateNotice{phase: updateError, message: "更新文件下载或验证失败，请重试"})
 			return
 		}
 		task.send(uiUpdateNotice{phase: updateInstalling, exe: exe, staged: staged})
@@ -245,19 +248,19 @@ func (u *nativeUI) installUpdate(n uiUpdateNotice, replace func(string, string, 
 	if u.busy || u.dirty {
 		n.discard()
 		u.upd.phase = updateAvailable
-		u.fail(fmt.Errorf("请先完成操作并保存或重置更改后再更新"))
+		u.fail(fmt.Errorf("请完成当前操作并保存更改后再更新"))
 		u.layout()
 		return
 	}
 	// Reuse the config lock for native EDITs, shortcuts and hit targets.
-	u.upd.phase, u.upd.statusText = updateInstalling, "正在替换…"
+	u.upd.phase, u.upd.statusText = updateInstalling, "正在安装更新…"
 	u.busy = true
 	u.layout()
 	if err := replace(n.exe, n.staged, []string{"--data", u.data}); err != nil {
 		n.discard()
 		log.Printf("Install update: %v", err)
 		u.busy = false
-		u.upd.phase, u.upd.statusText = updateError, err.Error()
+		u.upd.phase, u.upd.statusText = updateError, "安装失败，请检查程序目录的写入权限"
 		u.layout()
 		return
 	}

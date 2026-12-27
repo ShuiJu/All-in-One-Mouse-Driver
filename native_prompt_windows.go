@@ -8,12 +8,13 @@ import (
 )
 
 type uiPrompt struct {
-	title, accept string
-	lines         []string
-	page          int
-	pages         string
-	target        uiEditContext
-	action        func()
+	title, accept  string
+	lines          []string
+	page           int
+	pages          string
+	target         uiEditContext
+	action         func()
+	restoreOptical bool
 }
 
 func (u *nativeUI) ask(title, accept string, lines []string, action func()) {
@@ -46,24 +47,43 @@ func (u *nativeUI) paintPrompt() {
 	for i, line := range p.lines[page*size : min(len(p.lines), (page+1)*size)] {
 		u.label(line, 310, 300+i*34, 660, 32, 14, 500, uiMuted, 0)
 	}
+	if p.restoreOptical {
+		const id = "optical:restore"
+		if u.building {
+			u.hit(id, 310, 501, 180, 42, func() {
+				u.prompt = nil
+				u.change(func() {
+					o := &u.parameters().RapooOptical
+					*o = hub.EffectiveOptical(*o)
+					o.KeyScanHz, o.DisableReleaseFloor = 1000, false
+				})
+			})
+		}
+		u.button(id, "恢复原厂默认", "", 310, 501, 180, 42, uiNormal, true)
+	}
 	u.button("prompt:cancel", "取消", "", 696, 501, 108, 42, uiNormal, true)
 	u.button("prompt:accept", p.accept, "", 816, 501, 154, 42, uiPrimary, true)
 }
 
-func opticalDescription(o rapoo.OpticalSettings) string {
-	o = hub.EffectiveOptical(o)
-	scan, delay := "沿用设备", "沿用设备"
+func opticalValues(o rapoo.OpticalSettings) (scan, delay string) {
+	scan, delay = "不更改", "沿用鼠标设置"
 	if o.KeyScanHz != 0 {
 		scan = fmt.Sprintf("%d Hz", o.KeyScanHz)
 	}
 	if o.ReleaseDebounceMS != 0 {
 		delay = fmt.Sprintf("%d ms", o.ReleaseDebounceMS)
 	}
-	return "按键扫描 " + scan + "　·　8 ms 释放下限" + onOff(!o.DisableReleaseFloor) + "　·　释放去抖 " + delay
+	return scan, delay
 }
 
-const opticalRetention = "关闭管理后，已写入的固件设置仍会保留。"
-const opticalRestore = "如需还原，请在“按键触发”中选择“恢复原厂默认”，保存并应用后再关闭。"
+func opticalDescription(o rapoo.OpticalSettings) string {
+	o = hub.EffectiveOptical(o)
+	scan, delay := opticalValues(o)
+	return "按键扫描率 " + scan + "　　松开延迟 " + delay + "　　允许低于 8 ms：" + onOff(o.DisableReleaseFloor)
+}
+
+const opticalRetention = "关闭后，鼠标仍会保留已应用的光微动设置。"
+const opticalRestore = "如需还原，请先恢复原厂默认，保存并应用后再关闭。"
 
 func (u *nativeUI) confirmOptical() {
 	if u.busy || !u.validEdits() {
@@ -74,21 +94,25 @@ func (u *nativeUI) confirmOptical() {
 		return
 	}
 	if u.config.OpticalModEnabled(d) {
-		u.ask("关闭光微动管理？", "确认关闭", []string{opticalRetention, opticalRestore}, func() {
-			u.change(func() { delete(u.config.DeviceOpticalMod, d.ID) })
-		})
+		u.prompt = &uiPrompt{
+			title: "关闭光微动改装设置？", accept: "直接关闭",
+			lines: []string{opticalRetention, opticalRestore}, target: u.editContext(""),
+			restoreOptical: true,
+			action:         func() { u.change(func() { delete(u.config.DeviceOpticalMod, d.ID) }) },
+		}
+		u.layout()
 		return
 	}
 	p := u.profile()
 	opt := hub.EffectiveOptical(p.ForDevice(d).RapooOptical)
-	lines := []string{"仅适用于已换装光微动小板的设备。保存后，本设备的所有配置均启用管理。", "编辑配置 · " + p.Name, opticalDescription(opt)}
+	lines := []string{"仅限已换装光微动小板的鼠标。此开关对这台鼠标的所有配置生效。", "正在编辑：" + p.Name, opticalDescription(opt)}
 	if u.config.AutoEnabled {
 		_, id := u.config.Target(d, u.state.Foreground)
 		if target, ok := u.config.Find(id); ok && id != p.ID {
-			lines = append(lines, "当前自动切换目标 · "+target.Name, opticalDescription(target.ForDevice(d).RapooOptical))
+			lines = append(lines, "自动切换将使用："+target.Name, opticalDescription(target.ForDevice(d).RapooOptical))
 		}
 	}
-	u.ask("启用光微动管理？", "确认启用", lines, func() {
+	u.ask("启用光微动改装设置？", "确认启用", lines, func() {
 		u.change(func() {
 			if u.config.DeviceOpticalMod == nil {
 				u.config.DeviceOpticalMod = map[string]bool{}

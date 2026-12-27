@@ -1092,7 +1092,7 @@ func (e *Engine) stepContext(ctx context.Context, force bool, timer uint64) bool
 			if d.Applied != nil {
 				w.recordObservation(d, observedBank)
 				if !hadOld {
-					w.deviceEvent(id, d.lastResult, d.Name+" · "+d.lastResult)
+					w.deviceEvent(id, d.lastResult, d.Name+" 已连接")
 				}
 			}
 			continue
@@ -1120,7 +1120,7 @@ func (e *Engine) stepContext(ctx context.Context, force bool, timer uint64) bool
 					}
 					applyFailed = true
 					observed = nil // Pre-write settings cannot confirm a failed write.
-					d.lastResult = applyFailureResult(applyErr)
+					d.lastResult = ApplyFailureResult(applyErr)
 					failure := "应用失败：" + applyErr.Error()
 					d.Status = failure
 					d.Applied, d.Profile = nil, ""
@@ -1144,7 +1144,8 @@ func (e *Engine) stepContext(ctx context.Context, force bool, timer uint64) bool
 					d.Status = "已应用"
 					delete(w.applyFailures, id)
 					d.lastResult = "应用成功"
-					w.deviceEvent(id, d.lastResult, fmt.Sprintf("%s → %s · %s", d.Name, kind, settingsSummary(d.Brand, p)))
+					profile, _ := w.state.Config.Find(kind)
+					w.deviceEvent(id, d.lastResult, d.Name+" 已应用「"+profile.Name+"」")
 				}
 			} else if cached.driftProfile == "" {
 				d.Profile = kind
@@ -1309,35 +1310,6 @@ func (e *Engine) updateMouseRecoveryLocked() {
 	e.recoveryPending.Store(pending)
 }
 
-func settingsSummary(brand string, p Parameters) string {
-	if brand == "rapoo" {
-		sleep := "休眠关闭"
-		if p.Sleep != 0 {
-			sleep = fmt.Sprintf("休眠 %d 分钟", p.Sleep/60)
-		}
-		parts := make([]string, 0, 3)
-		if p.Poll != 0 {
-			parts = append(parts, fmt.Sprintf("%d Hz", p.Poll))
-		}
-		if p.RapooOptical.Set && p.RapooOptical.KeyScanHz > 0 {
-			parts = append(parts, fmt.Sprintf("扫描 %d Hz", p.RapooOptical.KeyScanHz))
-		}
-		parts = append(parts, sleep)
-		return strings.Join(parts, " · ")
-	}
-	if brand != "moondrop" {
-		return fmt.Sprintf("%d Hz", p.Poll)
-	}
-	enc, gain := "降噪关", "增益关"
-	if p.MicENC {
-		enc = "降噪开"
-	}
-	if p.MicGainEnabled {
-		gain = fmt.Sprintf("增益 +%d dB", p.MicGain)
-	}
-	return enc + " · " + gain
-}
-
 func (s *State) device(id string) *Device {
 	for i := range s.Devices {
 		if s.Devices[i].ID == id {
@@ -1443,7 +1415,7 @@ func (e *Engine) applyProfile(id, kind string, resolved bool) error {
 	if err != nil {
 		delete(e.last, id)
 		live.Applied, live.Profile = nil, ""
-		live.lastResult = applyFailureResult(err)
+		live.lastResult = ApplyFailureResult(err)
 		e.recordEvent(id, live.lastResult, live.Name+" · "+live.lastResult)
 		live.Status = "应用失败：" + err.Error()
 		if live.Brand == "moondrop" && errors.Is(err, moondrop.ErrHeadsetOffline) {
@@ -1459,6 +1431,6 @@ func (e *Engine) applyProfile(id, kind string, resolved bool) error {
 	live.Applied, live.Profile = &params, kind
 	live.Status = "手动应用成功"
 	live.lastResult = "手动应用成功"
-	e.recordEvent(id, live.lastResult, live.Name+" · 手动应用成功")
+	e.recordEvent(id, live.lastResult, live.Name+" 已应用「"+p.Name+"」")
 	return nil
 }

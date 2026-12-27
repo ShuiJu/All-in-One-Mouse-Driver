@@ -87,7 +87,7 @@ func TestHeadsetForegroundRecoveryIsRateLimitedPerDevice(t *testing.T) {
 	if d := got.Devices[0]; d.IdentityStatus != IdentityCurrent || d.Battery == nil || *d.Battery != 93 || d.Applied == nil || *d.Applied != wantSettings || d.Profile != "game" || d.Firmware != "1.5.0" || !d.MicENCSupported || !d.MicGainSupported {
 		t.Fatalf("game profile was not applied to the recovered headset: %+v", d)
 	}
-	if want := a.Name + " → game · 降噪关 · 增益 +15 dB"; got.Events[0].Message != want || len(base.writes) != 1 {
+	if want := a.Name + " 已应用「游戏配置」"; got.Events[0].Message != want || len(base.writes) != 1 {
 		t.Fatalf("wrong headset apply event or write count: %v writes=%v", got.Events, base.writes)
 	}
 
@@ -98,7 +98,7 @@ func TestHeadsetForegroundRecoveryIsRateLimitedPerDevice(t *testing.T) {
 	if d := got.Devices[1]; hw.refreshes[b.ID] != 1 || hw.batteries != 1 || d.Battery == nil || *d.Battery != 75 || d.Applied == nil || *d.Applied != wantSettings || d.Profile != "daily" {
 		t.Fatalf("recovery without a battery observation did not read and apply: %+v battery calls=%d", d, hw.batteries)
 	}
-	if want := b.Name + " → daily · 降噪关 · 增益 +15 dB"; len(base.writes) != 2 || got.Events[0].Message != want {
+	if want := b.Name + " 已应用「日常配置」"; len(base.writes) != 2 || got.Events[0].Message != want {
 		t.Fatalf("wrong daily event or write count: %v writes=%v", got.Events, base.writes)
 	}
 	if e.NeedsRecovery() {
@@ -194,7 +194,7 @@ func TestHeadsetOfflineApplyWaitsForAnotherEventAfterCooldown(t *testing.T) {
 	if got := s.Devices[0]; got.IdentityStatus != IdentityCached || got.Status != "离线" || got.Battery != nil || got.Applied != nil || e.NeedsRecovery() || len(hw.refreshes) != 0 {
 		t.Fatalf("offline write failure retained live state or triggered an immediate retry: %+v", got)
 	}
-	if len(base.writes) != 1 || s.Events[0].Message != d.Name+" · 应用失败：设备通信中断" {
+	if len(base.writes) != 1 || s.Events[0].Message != d.Name+" · 应用失败：设备连接中断" {
 		t.Fatalf("write failure not logged exactly once: writes=%v events=%v", base.writes, s.Events)
 	}
 	hw.refresh = func(d Device) Device { return testHeadset(d.ID, IdentityUnavailable) }

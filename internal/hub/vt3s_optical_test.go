@@ -2,7 +2,6 @@ package hub
 
 import (
 	"path/filepath"
-	"strings"
 	"testing"
 
 	"mousehub/internal/rapoo"
@@ -245,7 +244,7 @@ func TestVT3sOpticalModGatingDiffAndCacheInvalidation(t *testing.T) {
 	}
 }
 
-func TestVT3sOpticalDefaultsManualMatchAndSummary(t *testing.T) {
+func TestVT3sOpticalDefaultsAndManualMatch(t *testing.T) {
 	vt3s := Device{ID: "vt3s-1", Brand: "rapoo", MousePID: rapoo.PID}
 	obsOpt := rapoo.OpticalSettings{Set: true, KeyScanHz: 4000, DisableReleaseFloor: true, ReleaseDebounceMS: 4}
 	obs := completeVT3sBase(300)
@@ -302,11 +301,6 @@ func TestVT3sOpticalDefaultsManualMatchAndSummary(t *testing.T) {
 	}
 	if matchesParameters("rapoo", actual, Parameters{Sleep: 120, RapooOptical: rapoo.OpticalSettings{Set: true, KeyScanHz: 8000, DisableReleaseFloor: true, ReleaseDebounceMS: 2}}) {
 		t.Error("ReleaseDebounceMS drift ignored")
-	}
-
-	sum := settingsSummary("rapoo", Parameters{Poll: 1000, Sleep: 120, RapooOptical: rapoo.OpticalSettings{Set: true, KeyScanHz: 8000}})
-	if !strings.Contains(sum, "1000 Hz") || !strings.Contains(sum, "扫描 8000 Hz") || !strings.Contains(sum, "休眠 2 分钟") {
-		t.Fatalf("unexpected settingsSummary: %q", sum)
 	}
 
 	// carryRapooDefaults carries missing RapooOptical without overwriting explicit values.

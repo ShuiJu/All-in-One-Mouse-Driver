@@ -99,7 +99,7 @@ func TestOpticalConfirmationUsesEffectiveValuesAndRetainsFirmware(t *testing.T) 
 	u.layout()
 	clickTuningControl(t, u, "rapooOpticalMod")
 	msg := strings.Join(u.prompt.lines, " ")
-	for _, s := range []string{"4000 Hz", "下限关闭", "2 ms"} {
+	for _, s := range []string{"4000 Hz", "允许低于 8 ms：开启", "2 ms"} {
 		if !strings.Contains(msg, s) {
 			t.Fatal(msg)
 		}
@@ -144,12 +144,12 @@ func TestGainSourceSeparatesDraftAndObservation(t *testing.T) {
 	d := &u.state.Devices[0]
 	d.Applied = &hub.Parameters{MicGainEnabled: true, MicGain: 7}
 	u.layout()
-	if u.text.headset.source != "继承品牌设置" || !strings.Contains(u.text.headset.observed, "7 dB") {
+	if u.text.draft.scope != "同品牌通用" || !strings.Contains(u.text.headset.observed, "7 dB") {
 		t.Fatal(u.text.headset)
 	}
 	u.parameters().MicGain = 4
 	u.layout()
-	if u.text.headset.source != "设备独立覆盖" || !strings.Contains(u.text.headset.observed, "7 dB") {
+	if u.text.draft.scope != "仅此设备" || !strings.Contains(u.text.headset.observed, "7 dB") {
 		t.Fatal(u.text.headset)
 	}
 }

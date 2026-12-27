@@ -65,11 +65,11 @@ func TestLamzuTrajectorySeparatesDraftFromDeviceReadback(t *testing.T) {
 	if !slices.Contains(u.text.tuningSummary, "轨迹 顺滑") {
 		t.Fatalf("summary did not reflect the foreground edit: %v", u.text.tuningSummary)
 	}
-	if got, _, _ := lamzuTrajectoryStatus(d, u.incaTrajectorySupported()); got != "已生效：稳定" {
+	if got, _, _ := lamzuTrajectoryStatus(d, u.incaTrajectorySupported()); got != "当前：稳定" {
 		t.Fatalf("draft replaced device readback: %q", got)
 	}
 	clickTuningControl(t, u, "trajectory:keep")
-	if p := u.tuningParameters(); p.Trajectory != "" || !slices.Contains(u.text.tuningSummary, "轨迹 保持设备设置") {
+	if p := u.tuningParameters(); p.Trajectory != "" || !slices.Contains(u.text.tuningSummary, "轨迹 不更改") {
 		t.Fatalf("could not restore the device's existing setting: %+v, %v", p, u.text.tuningSummary)
 	}
 
@@ -95,9 +95,6 @@ func TestLamzuSleepShortcutSummarySurvivesNavigation(t *testing.T) {
 	clickTuningControl(t, u, "sleep:300")
 	if p := u.tuningParameters(); p.Sleep != 300 || !slices.Contains(u.text.tuningSummary, "休眠 300 秒") {
 		t.Fatalf("advanced sleep selection was not summarized: %+v, %v", p, u.text.tuningSummary)
-	}
-	if got := u.text.sleepDuration; got != "草稿：300 秒" {
-		t.Fatalf("shortcut left a stale sleep capsule: %q", got)
 	}
 	before := u.text.tuningSummary
 	u.navigate("performance")
@@ -217,7 +214,7 @@ func TestRapooSleepShortcutsAndMinuteInput(t *testing.T) {
 	}
 }
 
-func TestLamzuSleepCapsuleShowsDisabledDuration(t *testing.T) {
+func TestLamzuSummaryShowsDisabledDuration(t *testing.T) {
 	u := uiFixture("parameters", "lamzu")
 	u.layout()
 	for i, spec := range u.editSpecs {
@@ -226,7 +223,7 @@ func TestLamzuSleepCapsuleShowsDisabledDuration(t *testing.T) {
 		}
 	}
 	u.layout()
-	if got := u.text.sleepDuration; got != "已关闭" {
+	if got := u.text.tuningSummary; !slices.Contains(got, "休眠 关闭") {
 		t.Fatalf("custom duration of zero should show disabled sleep: %q", got)
 	}
 }

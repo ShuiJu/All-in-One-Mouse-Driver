@@ -14,8 +14,8 @@ const maxMicGain = moondrop.MaxMicGain
 var errMicGainRange = errors.New("麦克风数字增益需在 0–15 dB 之间")
 
 var headsetModes = [...]tuningMode{
-	{hitID: "micENC:off", title: "原声拾音", focus: "直通收音 · 自然声场", description: "关闭环境降噪算法，完整保留人声细节与空间感"},
-	{hitID: "micENC:on", title: "双麦降噪", focus: "减少通话背景音", description: "降低键盘敲击声、风扇声与环境底噪"},
+	{hitID: "micENC:off", title: "原声拾音"},
+	{hitID: "micENC:on", title: "双麦降噪"},
 }
 
 var headsetGainPresets = [...]int{0, 5, 10, 15}
@@ -38,10 +38,10 @@ var headsetGains = func() [maxMicGain + 1]headsetGainText {
 }()
 
 type uiHeadsetSceneText struct {
-	firmware, source, observed string
-	overridden                 bool
-	gain                       int
-	gainOn, invalid            bool
+	firmware, observed string
+	gainChanged        bool
+	gain               int
+	gainOn, invalid    bool
 }
 
 type headsetProtocol struct {
@@ -55,7 +55,7 @@ func headsetCapabilities(d *hub.Device) headsetProtocol {
 		return c
 	}
 	if d.Firmware == "" {
-		c.encHint, c.gainHint = "功能待确认", "功能待确认"
+		c.encHint, c.gainHint = "请刷新设备", "请刷新设备"
 	} else if d.MousePID == moondrop.GM01ProPID || strings.HasSuffix(d.Name, "GM01 Pro") || strings.HasSuffix(d.MouseModel, "GM01 Pro") {
 		c.encHint, c.gainHint = "需固件 1.5.3+", "需固件 1.5.8+"
 	}
@@ -80,13 +80,13 @@ func headsetSummary(p hub.Parameters) [2]string {
 
 func (u *nativeUI) viewHeadsetPerformance(p hub.Parameters) {
 	c := headsetCapabilities(u.selectedDevice())
-	u.card(256, 88, 996, 300, 16)
+	u.card(256, 88, 996, 248, 16)
 	u.label("拾音模式", 280, 106, 420, 32, 21, uiBold, uiText, 0)
 	if !c.canSetENC() {
 		u.chip(c.encHint, 1068, 108, 160, 28, uiAmber, uiAmberBG)
 	}
 	for i, m := range headsetModes {
-		const y, w, h = 160, 466, 202
+		const y, w, h = 164, 466, 144
 		x := 280 + i*482
 		enc := i != 0
 		enabled := c.canSetENC() && !u.busy
@@ -98,14 +98,14 @@ func (u *nativeUI) viewHeadsetPerformance(p hub.Parameters) {
 		u.tuningLargeChoice(m, x, y, w, h, p.MicENC == enc, enabled)
 	}
 
-	u.card(256, 410, 996, 198, 16)
-	u.label("麦克风增益档位", 280, 428, 420, 32, 21, uiBold, uiText, 0)
+	u.card(256, 360, 996, 248, 16)
+	u.label("麦克风增益", 280, 378, 420, 32, 21, uiBold, uiText, 0)
 	if !c.canSetGain() {
-		u.chip(c.gainHint, 1068, 430, 160, 28, uiAmber, uiAmberBG)
+		u.chip(c.gainHint, 1068, 380, 160, 28, uiAmber, uiAmberBG)
 	} else if p.MicGainEnabled && !isHeadsetGainPreset(p.MicGain) {
-		u.chip(headsetGains[p.MicGain].custom, 1068, 430, 160, 28, uiAccentHover, uiSelectedBG)
+		u.chip(headsetGains[p.MicGain].custom, 1068, 380, 160, 28, uiAccentHover, uiSelectedBG)
 	}
-	const slotX, slotW, y, h = 280, 948, 492, 86
+	const slotX, slotW, y, h = 280, 948, 440, 136
 	const cellW = slotW / (1 + len(headsetGainPresets))
 	const x, w = slotX + 4, cellW - 8
 	u.round(slotX, y-4, slotW, h+8, 14, uiInputBG, uiInputBorder)
@@ -224,20 +224,16 @@ func (u *nativeUI) previewHeadsetGain(p hub.Parameters, enabled bool) {
 	text.gain, text.gainOn = p.MicGain, p.MicGainEnabled
 	if u.building {
 		d := u.tuningDevice()
-		text.overridden = u.profile().Overrides(d)
-		if d.HasObservation() && d.MicGainSupported {
+		if d.HasObservation() && d.MicGainSupported && !u.state.Conflicts[d.Brand] {
 			actual := "关闭"
 			if d.Applied.MicGainEnabled && d.Applied.MicGain >= 0 && d.Applied.MicGain <= maxMicGain {
 				actual = headsetGains[d.Applied.MicGain].label
 			}
-			text.observed = "硬件读回 " + actual
+			text.observed = "耳机当前增益：" + actual
 		}
 	}
-	text.source = "继承品牌设置"
 	base := u.tuningParameters()
-	if text.overridden || p.MicGain != base.MicGain || p.MicGainEnabled != base.MicGainEnabled {
-		text.source = "设备独立覆盖"
-	}
+	text.gainChanged = p.MicGain != base.MicGain || p.MicGainEnabled != base.MicGainEnabled
 }
 
 // A keystroke that does not change the dirty header only updates cached labels
@@ -261,7 +257,7 @@ func (u *nativeUI) viewHeadsetParameters(p hub.Parameters) {
 	c := headsetCapabilities(d)
 	if u.building {
 		u.previewHeadsetGain(p, c.canSetGain())
-		u.text.headset.firmware = "离线未知"
+		u.text.headset.firmware = "未连接"
 		if c.online {
 			u.text.headset.firmware = "未知"
 			if d.Firmware != "" {
@@ -274,21 +270,16 @@ func (u *nativeUI) viewHeadsetParameters(p hub.Parameters) {
 	enabled := c.canSetGain() && !u.busy
 	u.headsetGainSwitch(p.MicGainEnabled, enabled)
 	u.card(256, 240, 488, 368, 16)
-	u.label("增益刻度", 280, 258, 240, 32, 21, uiBold, uiText, 0)
-	if p.MicGainEnabled {
-		u.chip(headsetGains[p.MicGain].label, 628, 260, 92, 28, uiAccentHover, uiSelectedBG)
-	} else {
-		u.chip("已关闭", 628, 260, 92, 28, uiMuted, uiSub)
-	}
-	u.label(u.text.headset.source, 280, 299, 200, 28, 13, 500, uiMuted, 0)
-	u.label(u.text.headset.observed, 482, 299, 238, 28, 13, 500, uiMuted, dtRight)
-	const x, y, w, h = 280, 340, 440, 46
+	u.label("麦克风增益", 280, 264, 240, 32, 21, uiBold, uiText, 0)
 	if u.building && enabled {
-		u.registerDropdown("micGain", x, y, w, h, len(headsetGains), p.MicGain,
+		u.registerDropdown("micGain", valueX, valueY, valueW, valueH, len(headsetGains), p.MicGain,
 			func(n int) string { return headsetGains[n].label }, func(n int) { u.setHeadsetGain(n, true) })
 	}
-	u.dropdown("micGain", headsetGains[p.MicGain].label, x, y, w, h, enabled)
-	u.headsetGainRuler(x, 444, w, p.MicGain, p.MicGainEnabled, enabled)
+	u.dropdown("micGain", headsetGains[p.MicGain].label, valueX, valueY, valueW, valueH, enabled)
+	u.headsetGainRuler(280, 408, 440, p.MicGain, p.MicGainEnabled, enabled)
+	if u.text.headset.observed != "" && d != nil && d.Applied != nil && (p.MicGainEnabled != d.Applied.MicGainEnabled || p.MicGainEnabled && p.MicGain != d.Applied.MicGain) {
+		u.label(u.text.headset.observed, 280, 522, 440, 28, 13, 500, uiMuted, dtCenter)
+	}
 
 	u.card(764, 88, 488, 210, 16)
 	u.label("自定义增益", 788, 106, 148, 42, 21, uiBold, uiText, 0)
@@ -311,8 +302,7 @@ func (u *nativeUI) viewHeadsetParameters(p hub.Parameters) {
 func (u *nativeUI) headsetGainSwitch(on, enabled bool) {
 	const id = "micGain:toggle"
 	u.card(256, 88, 488, 132, 16)
-	u.label("数字增益", 280, 106, 96, 32, 21, uiBold, uiText, 0)
-	u.label("启用耳机端芯片级麦克风放大，独立于系统录音音量", 280, 143, 374, 24, 13, 400, uiMuted, 0)
+	u.label("数字增益", 280, 88, 160, 132, 21, uiBold, uiText, 0)
 	if u.building && enabled {
 		u.hit(id, 666, 132, 62, 44, func() {
 			u.change(func() {
@@ -368,23 +358,23 @@ func (u *nativeUI) headsetGainRuler(x, y, w, selected int, on, enabled bool) {
 
 func (u *nativeUI) headsetProtocolCard(c headsetProtocol) {
 	u.card(764, 318, 488, 290, 16)
-	u.label("固件支持情况", 788, 336, 440, 32, 21, uiBold, uiText, 0)
+	u.label("耳机功能", 788, 336, 440, 32, 21, uiBold, uiText, 0)
 	u.label("固件版本", 788, 390, 240, 32, 14, 600, uiText, 0)
 	u.chip(u.text.headset.firmware, 1068, 390, 160, 32, uiMuted, uiSub)
 	u.line(788, 436, 1228, 436, 1, uiDivider)
-	u.headsetProtocolRow(452, "双麦降噪", c.online, c.enc, "已支持")
+	u.headsetProtocolRow(452, "双麦降噪", c.online, c.enc, "支持", c.encHint)
 	u.line(788, 502, 1228, 502, 1, uiDivider)
-	u.headsetProtocolRow(518, "芯片数字增益", c.online, c.gain, "已支持 · 0–15 dB")
+	u.headsetProtocolRow(518, "数字增益", c.online, c.gain, "0–15 dB", c.gainHint)
 }
 
-func (u *nativeUI) headsetProtocolRow(y int, title string, online, supported bool, supportText string) {
+func (u *nativeUI) headsetProtocolRow(y int, title string, online, supported bool, supportText, hint string) {
 	u.label(title, 788, y, 250, 32, 14, 600, uiText, 0)
 	switch {
 	case !online:
-		u.chip("待连接探测", 1068, y, 160, 32, uiMuted, uiSub)
+		u.chip("未连接", 1068, y, 160, 32, uiMuted, uiSub)
 	case supported:
 		u.chip(supportText, 1068, y, 160, 32, uiGreen, uiGreenBG)
 	default:
-		u.chip("需升级固件", 1068, y, 160, 32, uiAmber, uiAmberBG)
+		u.chip(hint, 1068, y, 160, 32, uiAmber, uiAmberBG)
 	}
 }

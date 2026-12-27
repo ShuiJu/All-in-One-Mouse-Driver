@@ -37,11 +37,10 @@ type uiSceneText struct {
 	deviceTitle                   string
 	uiDeviceSceneText
 	draft                                     uiDraftSummary
-	diagnostics                               hub.Diagnostics
+	diagnosticName                            string
 	headset                                   uiHeadsetSceneText
 	rapoo                                     uiRapooSceneText
 	lodTrigger                                string
-	sleepDuration                             string
 	programCount                              string
 	programMatches                            int
 	profilePages, programPages, activityPages string
@@ -253,7 +252,7 @@ func (u *nativeUI) paintShell() {
 		fill, border = u.surface(activeID, false, true)
 	}
 	u.round(14, 608, 200, 66, 12, fill, border)
-	status, color := "自动切换运行中", uiGreen
+	status, color := "自动切换已开启", uiGreen
 	if !u.state.Config.AutoEnabled {
 		status, color = "自动切换已暂停", uiAmber
 	}
@@ -329,7 +328,7 @@ func (u *nativeUI) committedProfileName(state hub.State) string {
 			}
 		}
 		if _, ok := c.Find(id); !ok && !c.AutoEnabled {
-			return "未确认"
+			return "未应用配置"
 		}
 		break
 	}
@@ -349,7 +348,7 @@ func (u *nativeUI) conflictNotice() string {
 			if brand == "rapoo" {
 				label = "雷柏 A HUB / RAPOO AHUB 2.0"
 			}
-			s := label + " 正在运行 · 设备控制已暂停"
+			s := "请先退出 " + label
 			if u.busy {
 				s += " · " + u.note
 			}
@@ -373,13 +372,13 @@ func (u *nativeUI) headerNotice() (string, uint32, uint32) {
 		return u.state.Error, uiAmber, uiAmberBG
 	}
 	if u.state.CaptureUntil > 0 && u.view == "profiles" {
-		return "正在等待捕获前台程序…", uiAmber, uiAmberBG
+		return "请切换到要添加的程序", uiAmber, uiAmberBG
 	}
 	if u.note != "" {
 		return u.note, uiGreen, uiGreenBG
 	}
 	if u.dirty {
-		return "● 未保存", uiAmber, uiAmberBG
+		return "未保存", uiAmber, uiAmberBG
 	}
 	return "", 0, 0
 }
@@ -408,7 +407,7 @@ func (u *nativeUI) contextBar() {
 			right -= 194
 			const id = "header:profile"
 			if u.building {
-				u.text.profileTrigger = "编辑：" + u.profileLabel(*u.profile())
+				u.text.profileTrigger = u.profileLabel(*u.profile())
 				if !u.busy {
 					index := 0
 					for i := range u.config.Profiles {

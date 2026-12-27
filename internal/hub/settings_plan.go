@@ -113,7 +113,7 @@ func (c Config) ObservedPlan(d Device, base Parameters) SettingsPlan {
 
 func (c Config) AdoptObserved(p *Profile, d Device) error {
 	if d.ID == "" || !d.HasObservation() {
-		return fmt.Errorf("未读回当前设置")
+		return fmt.Errorf("请先刷新设备")
 	}
 	base := p.ForDevice(d)
 	if c.OpticalModEnabled(d) {

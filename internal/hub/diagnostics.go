@@ -9,22 +9,21 @@ import (
 	"mousehub/internal/rapoo"
 )
 
-// Activity and clipboard text must never include a raw transport error,
-// which can contain the full device path. Keep the cause in Device.Status.
-func applyFailureResult(err error) string {
+// ApplyFailureResult keeps raw transport errors and paths out of UI and clipboard text.
+func ApplyFailureResult(err error) string {
 	switch platform.HIDKind(err) {
 	case platform.HIDVerification:
-		return "应用后核对失败"
+		return "应用失败：设备设置与配置不同"
 	case platform.HIDUnsupported:
 		return "应用失败：设备不支持所选设置"
 	case platform.HIDTimeout:
 		return "应用失败：设备响应超时"
 	case platform.HIDTransport:
-		return "应用失败：设备通信中断"
+		return "应用失败：设备连接中断"
 	case platform.HIDConflict:
 		return "应用失败：设备被其他工具占用"
 	case platform.HIDProtocol:
-		return "应用失败：设备回复异常"
+		return "应用失败：设备响应异常"
 	case platform.HIDInvalid:
 		return "应用失败：参数无效"
 	default:
@@ -34,7 +33,7 @@ func applyFailureResult(err error) string {
 
 func (d Device) CanRetry() bool {
 	return identityOffline(d) || d.IdentityStatus == IdentityInvalid || d.lastResult == "读取失败" ||
-		d.lastResult == "应用后核对失败" || strings.HasPrefix(d.lastResult, "应用失败") ||
+		strings.HasPrefix(d.lastResult, "应用失败") ||
 		strings.HasPrefix(d.Status, "应用失败") || strings.HasPrefix(d.Status, "读取设置失败")
 }
 

@@ -50,7 +50,7 @@ func (w *engineWork) observeCache(d *Device, want Parameters, kind string, bank 
 	w.last[d.ID] = cached
 }
 
-var errRefreshExpired = errors.New("设备或前台状态已改变，请重新刷新")
+var errRefreshExpired = errors.New("请回到 Mouse Hub 再次刷新")
 
 // PrepareRefresh binds the click to its activation and topology before the UI
 // dispatches it. An empty ID requests discovery. A single receiver reuses its
@@ -166,7 +166,16 @@ func (w *engineWork) observeDevices(id, first string) error {
 				d.manualTarget = old.Profile
 			}
 			w.observeDevice(d)
-			w.deviceEvent(d.ID, d.lastResult, d.Name+" · "+d.lastResult)
+			message := "已刷新设置"
+			switch {
+			case d.IdentityStatus == IdentityInvalid:
+				message = "设备识别失败"
+			case identityOffline(*d):
+				message = "已离线"
+			case !d.HasObservation():
+				message = "读取设置失败"
+			}
+			w.deviceEvent(d.ID, d.lastResult, d.Name+" · "+message)
 		}
 	}
 	w.state.Devices = devices

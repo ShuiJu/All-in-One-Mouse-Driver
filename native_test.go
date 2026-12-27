@@ -154,7 +154,7 @@ func TestEndgamePresetsKeepLODAndSetAllControls(t *testing.T) {
 }
 func TestEndgameSummaryIncludesAllControls(t *testing.T) {
 	s := endgameSummary(hub.Parameters{LOD: 10, Mode: "competitive", Poll: 4000, MotionSync: false, PowerSaving: 0, DeepSleep: 3})
-	for _, want := range []string{"LOD 1.0 mm", "4000 Hz", "最高帧数 开启", "移动同步 关", "省电 关闭", "深度休眠 3 分钟"} {
+	for _, want := range []string{"抬升高度 1.0 mm", "4000 Hz", "竞技模式", "移动同步 关", "省电 关闭", "深度休眠 3 分钟"} {
 		if !strings.Contains(s, want) {
 			t.Fatalf("summary %q missing %q", s, want)
 		}

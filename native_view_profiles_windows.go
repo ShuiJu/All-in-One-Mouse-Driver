@@ -79,9 +79,9 @@ func (u *nativeUI) profileCards(current hub.Profile, found bool) {
 					bound++
 				}
 			}
-			boundLabel := "未关联程序"
+			boundLabel := "未绑定程序"
 			if bound != 0 {
-				boundLabel = fmt.Sprintf("已关联 %d 个程序", bound)
+				boundLabel = fmt.Sprintf("%d 条程序绑定", bound)
 			}
 			*text = uiProfileText{"profile-card:" + id, boundLabel, u.profileDirty(*p)}
 		}
@@ -163,15 +163,15 @@ func (u *nativeUI) programBindings(profileID string, mutable bool) {
 	u.card(256, 422, 996, 354, 16)
 	u.label("游戏与应用程序", 276, 440, 174, 32, 21, 700, uiText, 0)
 	if u.building {
-		u.text.programCount = fmt.Sprintf("%d 条关联", programCount)
+		u.text.programCount = fmt.Sprintf("%d 条", programCount)
 	}
 	u.chip(u.text.programCount, 452, 445, 82, 22, uiMuted, uiSub)
 	programPage := u.profilePager("programs-page-prev", "programs-page-next", &u.programPage, &u.text.programPages, programCount, pageSize, 996, 440)
-	captureLabel := "5 秒后捕获并绑定"
+	captureLabel := "5 秒后绑定程序"
 	if u.state.CaptureUntil > 0 {
-		captureLabel = "取消捕获"
+		captureLabel = "取消倒计时"
 	}
-	u.label("程序筛选", 548, 440, 66, 34, 13, 500, uiMuted, 0)
+	u.label("搜索程序", 548, 440, 66, 34, 13, 500, uiMuted, 0)
 	u.input("programFilter", u.programFilter, 614, 440, 196, 34, true)
 	if u.building && mutable {
 		u.hit("programs-capture", 822, 440, 166, 34, func() { u.captureProgram(profileID) })
@@ -181,19 +181,17 @@ func (u *nativeUI) programBindings(profileID string, mutable bool) {
 	}
 	u.button("programs-capture", captureLabel, "target", 822, 440, 166, 34, uiNormal, mutable)
 	u.button("programs-add", "添加程序", "plus", 1120, 440, 112, 34, uiPrimary, !u.busy)
-	u.label("点击程序绑定到当前配置，或将配置卡片拖到程序上", 276, 478, 830, 22, 12, 500, uiMuted, 0)
 	if programCount == 0 {
-		u.round(276, 510, 956, 224, 12, uiSub, uiBorder)
+		u.round(276, 498, 956, 238, 12, uiSub, uiBorder)
 		if len(u.config.Bindings) != 0 {
 			u.label("没有匹配的程序", 276, 600, 956, 30, 17, 600, uiText, dtCenter)
 		} else {
-			u.label("尚未添加程序", 276, 586, 956, 30, 17, 600, uiText, dtCenter)
-			u.label("选择 .exe 文件，或捕获前台程序", 276, 622, 956, 26, 13, 500, uiMuted, dtCenter)
+			u.label("还没有添加程序", 276, 600, 956, 30, 17, 600, uiText, dtCenter)
 		}
 	}
 	for i := programPage * pageSize; i < min(programCount, (programPage+1)*pageSize); i++ {
 		j := i % pageSize
-		x, y := 280+(j%4)*240, 514+(j/4)*116
+		x, y := 280+(j%4)*240, 498+(j/4)*124
 		text := &u.text.programs[j]
 		b := text.binding
 		if u.building {
@@ -325,7 +323,7 @@ func (u *nativeUI) captureProgram(id string) {
 	if u.state.CaptureUntil > 0 {
 		u.engine.CancelCapture()
 		u.state.CaptureUntil = 0
-		u.note, u.noteError = "已取消捕获", false
+		u.note, u.noteError = "已取消", false
 		u.layout()
 		return
 	}
@@ -338,7 +336,7 @@ func (u *nativeUI) captureProgram(id string) {
 			return err
 		}
 		return u.engine.Capture(id)
-	}, "请切换到目标程序")
+	}, "请切换到要绑定的窗口")
 }
 
 const (
@@ -349,7 +347,7 @@ const (
 func (u *nativeUI) viewSettings() {
 	u.card(256, 82, 416, 256, 16)
 	u.label("迁移旧版配置", 276, 102, 376, 36, 23, 700, uiText, 0)
-	u.label("导入旧版 AutoSwitch 的 .conf 配置文件，不修改原文件", 276, 144, 376, 24, 13, 500, uiMuted, 0)
+	u.label("支持 AutoSwitch 的 .conf 文件", 276, 144, 376, 24, 13, 500, uiMuted, 0)
 	if u.building && !u.busy {
 		u.hit("settings-import-lamzu", 276, 187, 376, 49, func() { u.importLegacy("lamzu") })
 		u.hit("settings-import-vaxee", 276, 250, 376, 49, func() { u.importLegacy("vaxee") })
@@ -362,54 +360,53 @@ func (u *nativeUI) viewSettings() {
 	if u.building {
 		u.refreshUpdateSceneText()
 	}
-	u.card(256, 358, 416, 312, 16)
+	u.card(256, 358, 416, 384, 16)
 	u.label("关于应用", 276, 378, 220, 36, 23, 700, uiText, 0)
 	if u.text.upd.hasUpdate {
 		u.chip(u.text.upd.badgeText, 574, 384, 78, 24, uiGreen, uiGreenBG)
 	}
-	u.icon("mouse", 276, 429, 24, uiAccent)
-	u.label("Mouse Hub", 312, 420, 152, 38, 21, 650, uiText, 0)
-	u.chip(appVersion, 476, 427, 66, 24, uiAccentHover, uiSelectedBG)
+	u.icon("mouse", 276, 455, 24, uiAccent)
+	u.label("Mouse Hub", 312, 446, 152, 38, 21, 650, uiText, 0)
+	u.chip(appVersion, 476, 453, 66, 24, uiAccentHover, uiSelectedBG)
 	for i, row := range [...]struct{ label, value string }{
 		{"支持品牌", supportedBrandList},
-		{"数据目录", u.data},
 		{"版本更新", u.text.upd.statusText},
 	} {
-		y := 468 + i*34
+		y := 506 + i*62
 		u.line(276, y, 652, y, 1, uiDivider)
-		u.label(row.label, 276, y+1, 76, 32, 12, 500, uiMuted, 0)
+		u.label(row.label, 276, y+1, 76, 60, 12, 500, uiMuted, 0)
 		valueColor := uiText
-		if i == 2 && u.text.upd.hasUpdate {
+		if i == 1 && u.text.upd.hasUpdate {
 			valueColor = uiGreen
 		}
-		u.label(row.value, 352, y+1, 300, 32, settingsValueSize, 500, valueColor, 0)
+		u.label(row.value, 352, y+1, 300, 60, settingsValueSize, 500, valueColor, 0)
 	}
 	const directoryID = "settings-open-data"
 	const updateID = "settings-update"
 	if u.building {
-		u.hit(directoryID, 276, 604, 156, 42, u.openDataDirectory)
+		u.hit(directoryID, 276, 664, 156, 42, u.openDataDirectory)
 		if u.text.upd.buttonOn {
-			u.hit(updateID, 444, 604, 208, 42, u.onUpdateButton)
+			u.hit(updateID, 444, 664, 208, 42, u.onUpdateButton)
 		}
 	}
-	u.button(directoryID, "打开数据目录", "arrow-up-right", 276, 604, 156, 42, uiNormal, true)
-	u.button(updateID, u.text.upd.buttonText, "download", 444, 604, 208, 42, u.text.upd.buttonStyle, u.text.upd.buttonOn)
+	u.button(directoryID, "打开数据目录", "arrow-up-right", 276, 664, 156, 42, uiNormal, true)
+	u.button(updateID, u.text.upd.buttonText, "download", 444, 664, 208, 42, u.text.upd.buttonStyle, u.text.upd.buttonOn)
 
 	u.diagnosticsPanel()
-	u.card(692, 496, 560, 280, 16)
-	u.label("活动记录", 712, 510, 520, 36, 21, 700, uiText, 0)
+	u.card(692, 358, 560, 384, 16)
+	u.label("活动记录", 712, 378, 360, 36, 23, 700, uiText, 0)
 	total := min(10, len(u.state.Events))
-	page := u.profilePager("activity:prev", "activity:next", &u.activityPage, &u.text.activityPages, total, 5, 1112, 512)
+	page := u.profilePager("activity:prev", "activity:next", &u.activityPage, &u.text.activityPages, total, 5, 1112, 380)
 	count := min(5, total-page*5)
 	if count == 0 {
-		u.label("暂无活动记录", 712, 610, 520, 50, 15, 500, uiDim, dtCenter)
+		u.label("暂无活动记录", 712, 550, 520, 50, 15, 500, uiDim, dtCenter)
 		return
 	}
 	if count > 1 {
-		u.line(723, 572, 723, 572+(count-1)*42, 1, uiDivider)
+		u.line(723, 466, 723, 466+(count-1)*54, 1, uiDivider)
 	}
 	for i, event := range u.state.Events[page*5 : page*5+count] {
-		y := 558 + i*42
+		y := 452 + i*54
 		color := uiAccent
 		switch {
 		case strings.Contains(event.Message, "失败") || strings.Contains(event.Message, "冲突"):

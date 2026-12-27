@@ -311,7 +311,7 @@ func newNativeUI(e *hub.Engine, data string) (*nativeUI, error) {
 	filter.Size = uint32(unsafe.Sizeof(filter))
 	u.deviceNotify, _, err = user32.NewProc("RegisterDeviceNotificationW").Call(u.hwnd, uintptr(unsafe.Pointer(&filter)), 0)
 	if u.deviceNotify == 0 {
-		u.note, u.noteError = "设备热插拔通知不可用，重新激活窗口可刷新设备", true
+		u.note, u.noteError = "设备列表无法自动更新，请手动刷新", true
 		log.Printf("RegisterDeviceNotificationW failed, HID hotplug notifications unavailable: %v", err)
 	}
 	started = true
@@ -655,7 +655,8 @@ func (u *nativeUI) syncRecoveryInput(enabled bool) {
 	}
 	if err := setRecoveryMouseInput(u.hwnd, enabled); err != nil {
 		if enabled {
-			u.note, u.noteError = "无法监听鼠标恢复活动："+err.Error(), true
+			log.Printf("Monitor mouse wake: %v", err)
+			u.note, u.noteError = "鼠标唤醒后请手动刷新设备", true
 		}
 		return
 	}

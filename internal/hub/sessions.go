@@ -172,12 +172,12 @@ func (w *engineWork) finishCapture(proc string, fgErr error) {
 	e.captureProfile, e.state.CaptureUntil = "", 0
 	e.mu.Unlock()
 	if fgErr != nil {
-		w.event("", "捕获失败：无法读取前台程序")
+		w.event("", "无法识别当前窗口")
 		return
 	}
 	next := Clone(w.state.Config)
 	if err := next.BindScoped(proc, "", profile); err != nil {
-		w.event("", "捕获失败："+err.Error())
+		w.event("", "绑定失败："+err.Error())
 	} else if err := next.Validate(); err != nil {
 		w.event("", err.Error())
 	} else if err := SaveConfig(e.path, next); err != nil {
@@ -187,7 +187,7 @@ func (w *engineWork) finishCapture(proc string, fgErr error) {
 		w.state.ConfigRevision++
 		w.invalidateDrift()
 		w.configChanged = true
-		w.event("", "已添加关联程序："+proc)
+		w.event("", "已绑定程序："+proc)
 	}
 }
 

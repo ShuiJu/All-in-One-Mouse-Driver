@@ -3,6 +3,7 @@ package main
 import (
 	"path/filepath"
 	"runtime"
+	"slices"
 	"testing"
 	"unsafe"
 
@@ -108,5 +109,13 @@ func TestDraftResetAndRevertWithNativeEdit(t *testing.T) {
 		if textOf(h) != tc.restored || u.dirty || !u.requireClean() {
 			t.Fatalf("%s did not restore its committed text", tc.view)
 		}
+	}
+	u.state.Devices = []hub.Device{{ID: "rapoo", Brand: "rapoo", IdentityStatus: hub.IdentityCurrent}}
+	u.navigate("parameters")
+	before := u.tuningParameters().Sleep
+	edit("rapooSleep", "1")
+	edit("rapooSleep", "12")
+	if !slices.Contains(u.text.tuningSummary, "休眠 12 分钟") || u.tuningParameters().Sleep != before {
+		t.Fatalf("multi-digit sleep edit did not preview independently of the model: %v", u.text.tuningSummary)
 	}
 }

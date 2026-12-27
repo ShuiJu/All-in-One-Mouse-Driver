@@ -16,44 +16,44 @@ func TestHomeDeviceTitleHierarchy(t *testing.T) {
 		wantConnected                      string
 	}{
 		{
-			name: "empty", wantTitle: "连接鼠标",
-			wantSubtitle: "请接入受支持的无线接收器或有线鼠标", wantConnected: "0",
+			name: "empty", wantTitle: "未连接设备",
+			wantSubtitle: "请连接接收器或有线鼠标", wantConnected: "0",
 		},
 		{
 			name: "Endgame default", brand: "endgame", model: endgame, defaultName: endgame,
-			wantTitle: endgame, wantSubtitle: "目标配置 · 日常配置", wantCard: "Endgame Gear", wantConnected: "1",
+			wantTitle: endgame, wantCard: "Endgame Gear", wantConnected: "1",
 		},
 		{
 			name: "VAXEE default", brand: "vaxee", model: vaxee, defaultName: vaxee,
-			wantTitle: vaxee, wantSubtitle: "目标配置 · 日常配置", wantCard: "VAXEE", wantConnected: "1",
+			wantTitle: vaxee, wantCard: "VAXEE", wantConnected: "1",
 		},
 		{
 			name: "custom name", brand: "endgame", model: endgame, defaultName: endgame, alias: "我的鼠标",
-			wantTitle: "我的鼠标", wantSubtitle: "硬件型号 · " + endgame, wantCard: endgame, wantConnected: "1",
+			wantTitle: "我的鼠标", wantSubtitle: endgame, wantCard: endgame, wantConnected: "1",
 		},
 		{
 			name: "online receiver prefers mouse model", brand: "lamzu", model: "LAMZU INCA", defaultName: "LAMZU 8K Receiver",
-			wantTitle: "LAMZU INCA", wantSubtitle: "目标配置 · 日常配置", wantCard: "LAMZU", wantConnected: "1",
+			wantTitle: "LAMZU INCA", wantCard: "LAMZU", wantConnected: "1",
 		},
 		{
 			name: "alias contains model", brand: "endgame", model: endgame, defaultName: endgame, alias: "我的 op1w 4k V2",
-			wantTitle: "我的 op1w 4k V2", wantSubtitle: "目标配置 · 日常配置", wantCard: "Endgame Gear", wantConnected: "1",
+			wantTitle: "我的 op1w 4k V2", wantCard: "Endgame Gear", wantConnected: "1",
 		},
 		{
 			name: "QA name contains model", brand: "endgame", model: endgame, defaultName: "Endgame Gear " + endgame,
-			wantTitle: endgame, wantSubtitle: "目标配置 · 日常配置", wantCard: "Endgame Gear", wantConnected: "1",
+			wantTitle: endgame, wantCard: "Endgame Gear", wantConnected: "1",
 		},
 		{
 			name: "sleeping with cached model", brand: "vaxee", model: vaxee, defaultName: vaxee, identityStatus: hub.IdentityCached,
-			wantTitle: vaxee, wantSubtitle: "接收器在线 · 唤醒鼠标后自动同步配置", wantCard: "VAXEE", wantConnected: "0",
+			wantTitle: vaxee, wantSubtitle: "请唤醒鼠标", wantCard: "VAXEE", wantConnected: "0",
 		},
 		{
 			name: "sleeping without cached model", brand: "lamzu", defaultName: "LAMZU 8K Receiver", identityStatus: hub.IdentityUnavailable,
-			wantTitle: "LAMZU 8K Receiver", wantSubtitle: "接收器在线 · 唤醒鼠标后自动同步配置", wantCard: "LAMZU", wantConnected: "0",
+			wantTitle: "LAMZU 8K Receiver", wantSubtitle: "请唤醒鼠标", wantCard: "LAMZU", wantConnected: "0",
 		},
 		{
 			name: "brand matches both title and model", brand: "vaxee", model: "VAXEE", defaultName: "VAXEE",
-			wantTitle: "VAXEE", wantSubtitle: "目标配置 · 日常配置", wantConnected: "1",
+			wantTitle: "VAXEE", wantConnected: "1",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -172,7 +172,7 @@ func TestOverviewDeviceDetailsAndRenameControl(t *testing.T) {
 	d.Applied = nil
 	d.Status = "已应用"
 	u.layout()
-	if u.text.model != "OP1w 4K v2" || u.text.hardware.target != "日常配置" || u.text.hardware.status != "未读回当前设置" {
+	if u.text.model != "OP1w 4K v2" || u.text.hardware.target != "日常配置" || u.text.hardware.status != "请刷新设备以读取设置" {
 		t.Fatalf("overview confused stale profile and readback: %+v", u.text.hardware)
 	}
 	if u.text.deviceTitle != "自定义鼠标" || len(u.editSpecs) != 1 || u.editSpecs[0].key != "deviceName" || u.editSpecs[0].value != "自定义鼠标" {
@@ -189,6 +189,7 @@ func TestHomeHeadsetReadbackAndStandby(t *testing.T) {
 	u.state.Devices = []hub.Device{{
 		ID: "headset", Brand: "moondrop", Name: "MOONDROP GM01", MouseModel: "MOONDROP GM01",
 		IdentityStatus: hub.IdentityCurrent, Firmware: "1.5.0", Battery: &percent,
+		MicENCSupported: true, MicGainSupported: true,
 		Applied: &hub.Parameters{MicENC: true, MicGainEnabled: true, MicGain: 7},
 	}}
 	u.layout()
@@ -216,7 +217,7 @@ func TestHomeHeadsetReadbackAndStandby(t *testing.T) {
 	if got, want := u.text.homeSummary, ([3]string{"双麦降噪 —", "数字增益 —", "待机离线"}); got != want {
 		t.Errorf("standby summary = %q; want %q", got, want)
 	}
-	if u.text.homeSubtitle != "接收器在线 · 开启耳机电源后自动同步" || u.text.deviceCount != "0" {
+	if u.text.homeSubtitle != "请打开耳机" || u.text.deviceCount != "0" {
 		t.Errorf("standby subtitle/device count = %q / %q", u.text.homeSubtitle, u.text.deviceCount)
 	}
 }
@@ -225,14 +226,20 @@ func TestOverviewHeadsetFirmware(t *testing.T) {
 	u := uiFixture("overview", "moondrop")
 	u.state.Devices = []hub.Device{{ID: "headset", Brand: "moondrop", Name: "MOONDROP GM01", IdentityStatus: hub.IdentityUnavailable}}
 	u.layout()
-	if got := u.text.model; got != "MOONDROP GM01" {
+	if got := u.text.model; got != "" {
 		t.Errorf("headset without known firmware: %+v", got)
 	}
 	d := &u.state.Devices[0]
 	d.IdentityStatus, d.MouseModel, d.Firmware = hub.IdentityCached, "MOONDROP GM01", "1.5.0"
 	u.layout()
-	if got := u.text.model; got != "MOONDROP GM01 · 固件 v1.5.0" {
+	if got := u.text.model; got != "固件 v1.5.0" {
 		t.Errorf("headset with cached firmware: %+v", got)
+	}
+	d.IdentityStatus, d.MicENCSupported = hub.IdentityCurrent, true
+	d.Applied = &hub.Parameters{}
+	u.layout()
+	if got := u.text.hardware.current; got[0] != "原声拾音" || got[1] != "未获取" {
+		t.Errorf("partial readback reported unsupported gain as off: %q", got)
 	}
 }
 

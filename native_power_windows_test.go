@@ -14,7 +14,7 @@ func TestHardwareReadbackDriftAndDraft(t *testing.T) {
 	u.config.Profiles[0].Settings["lamzu"].Trajectory = "stable"
 	u.state.Config = hub.Clone(u.config)
 	u.layout()
-	if u.text.hardware.status != "未读回当前设置" || u.text.homeSummary[1] != "—" || u.text.hardware.observed {
+	if u.text.hardware.status != "请刷新设备以读取设置" || u.text.hardware.current != [3]string{} || u.text.hardware.observed {
 		t.Fatalf("inferred readback: %+v", u.text.hardware)
 	}
 	actual := u.tuningParameters()
@@ -32,7 +32,7 @@ func TestHardwareReadbackDriftAndDraft(t *testing.T) {
 	}
 	u.state.Conflicts = map[string]bool{"lamzu": true}
 	u.layout()
-	if u.text.hardware.observed || u.text.hardware.status != "已被其他工具暂停" {
+	if u.text.hardware.observed || u.text.hardware.status != "请先退出其他驱动软件" {
 		t.Fatal("exposed blocked observation")
 	}
 }
@@ -56,11 +56,11 @@ func TestTuningCopyPreviewAndReset(t *testing.T) {
 	other.ID = "other"
 	u.state.Devices = append(u.state.Devices, other, hub.Device{ID: "other-brand", Brand: "vaxee"})
 	u.layout()
-	if u.text.draft.scope != "继承品牌默认" {
+	if u.text.draft.scope != "同品牌通用" {
 		t.Fatal(u.text.draft)
 	}
 	clickTuningControl(t, u, "poll:4000")
-	if u.text.draft.scope != "设备独立覆盖" {
+	if u.text.draft.scope != "仅此设备" {
 		t.Fatal(u.text.draft)
 	}
 	clickTuningControl(t, u, "draft:copy")
@@ -81,18 +81,22 @@ func TestTuningCopyPreviewAndReset(t *testing.T) {
 
 func TestResolutionPreviewAndExactBinding(t *testing.T) {
 	u := uiFixture("overview", "endgame")
-	u.state.Foreground = "notepad.exe"
+	u.state.Foreground = "mousehub.exe"
 	u.layout()
+	if r := u.text.resolution; r.listed || r.program != "当前窗口" || r.brand != "" || r.global != "" || r.reason != "默认配置" {
+		t.Fatalf("unlisted program displays unused rules: %+v", r)
+	}
+	hitCenter(t, u, "source:manage")
 	before := hub.Clone(u.config)
 	clickTuningControl(t, u, "source:program")
 	choosePowerRow(t, u, 3) // valorant.exe
-	if !u.text.resolution.preview || u.text.resolution.final != "游戏配置" || u.text.hardware.target != "日常配置" ||
+	if u.previewProgram != "valorant.exe" || u.text.resolution.reason != "所有设备共用" || u.text.resolution.final != "游戏配置" || u.text.hardware.target != "日常配置" ||
 		!equalDraft(before, u.config) || u.dirty {
 		t.Fatalf("preview changed actual target: %+v", u.text.resolution)
 	}
 	clickTuningControl(t, u, "source:device")
 	choosePowerRow(t, u, 1)
-	if !u.dirty || u.text.resolution.reason != "设备覆盖" || u.text.resolution.final != "日常配置" ||
+	if !u.dirty || u.text.resolution.reason != "仅此设备" || u.text.resolution.final != "日常配置" ||
 		!equalDraft(before, u.state.Config) {
 		t.Fatal("exact edit escaped the draft")
 	}

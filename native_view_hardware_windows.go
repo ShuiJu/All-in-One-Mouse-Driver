@@ -13,6 +13,7 @@ type uiHardwareText struct {
 	color                                     uint32
 	observed, canReapply, pending             bool
 	rows                                      []uiDifference
+	current                                   [3]string
 }
 
 type uiDifference struct{ label, actual, target string }
@@ -23,28 +24,30 @@ func (u *nativeUI) buildHardwareText(d hub.Device) {
 	want, id := c.Target(d, u.state.Foreground)
 	target, _ := c.Find(id)
 	h.target, h.color = target.Name, uiMuted
-	h.draft = "编辑草稿 · " + u.profile().Name
+	if editing := u.profile(); editing.ID != id || editing.Name != target.Name {
+		h.draft = editing.Name
+	}
 	h.pending = u.state.RefreshingID == d.ID && u.foregroundActive
 	failed := strings.HasPrefix(d.Status, "应用失败")
 	unsupported := (d.Brand == "moondrop" && (!d.MicENCSupported || !d.MicGainSupported)) ||
 		(d.Brand == "lamzu" && want.Trajectory != "" && !d.TrajectorySupported)
 	switch {
 	case u.state.Conflicts[d.Brand]:
-		h.status, h.color = "已被其他工具暂停", uiAmber
+		h.status, h.color = "请先退出其他驱动软件", uiAmber
 	case h.pending:
 		h.status, h.color = "正在刷新…", uiAccentHover
 		h.observed = d.HasObservation()
 	case d.IdentityStatus == hub.IdentityInvalid:
 		h.status, h.color = "设备识别失败", uiRed
 	case !deviceOnline(&d):
-		h.status = "等待设备响应"
+		h.status = "设备离线"
 	case failed:
-		h.status, h.color = "配置已保存，应用失败", uiRed
+		h.status, h.color = "应用失败，请刷新设备", uiRed
 		h.observed = d.HasObservation()
 	case unsupported && !d.HasObservation() && d.Firmware != "":
-		h.status, h.color = "当前固件不支持", uiAmber
+		h.status, h.color = "当前固件不支持部分设置", uiAmber
 	case !d.HasObservation():
-		h.status = "未读回当前设置"
+		h.status = "请刷新设备以读取设置"
 	default:
 		h.observed = true
 	}
@@ -52,12 +55,42 @@ func (u *nativeUI) buildHardwareText(d hub.Device) {
 		return
 	}
 	plan := c.ObservedPlan(d, want)
-	h.differences = fieldList(plan.Fields)
+	if u.view == "home" {
+		if len(plan.Fields) > 3 {
+			h.differences = fmt.Sprintf("%s等 %d 项", fieldList(plan.Fields[:2]), len(plan.Fields))
+		} else {
+			h.differences = fieldList(plan.Fields)
+		}
+	}
 	h.canReapply = !unsupported && !h.pending
+	if u.view == "overview" && len(plan.Fields) == 0 {
+		p := d.Applied
+		if d.Brand == "moondrop" {
+			h.current[0], h.current[1] = "未获取", "未获取"
+			if d.MicENCSupported && p.MicENC {
+				h.current[0] = "双麦降噪"
+			} else if d.MicENCSupported {
+				h.current[0] = "原声拾音"
+			}
+			if d.MicGainSupported && !p.MicGainEnabled {
+				h.current[1] = "关闭"
+			} else if d.MicGainSupported && p.MicGain >= 0 && p.MicGain <= maxMicGain {
+				h.current[1] = headsetGains[p.MicGain].label
+			}
+		} else {
+			h.current[0], h.current[1], h.current[2] = deviceModeText(d.Brand, p.Mode), "—", onOff(p.MotionSync)
+			if p.Poll > 0 {
+				h.current[1] = fmt.Sprintf("%d Hz", p.Poll)
+			}
+			if d.Brand == "rapoo" {
+				h.current[2] = rapooSleepShortText(p.Sleep)
+			}
+		}
+	}
 	switch {
 	case len(plan.Fields) > 0:
 		if !h.pending && !failed {
-			h.status, h.color = "与配置存在差异", uiAmber
+			h.status, h.color = "设备设置与配置不同", uiAmber
 		}
 		if u.view == "overview" {
 			for _, field := range plan.Fields {
@@ -71,13 +104,11 @@ func (u *nativeUI) buildHardwareText(d hub.Device) {
 	case h.pending || failed:
 		// Keep the last confirmed values visible without claiming a fresh match.
 	case unsupported:
-		h.status, h.color = "当前固件不支持", uiAmber
+		h.status, h.color = "当前固件不支持部分设置", uiAmber
 	case d.Status == "按键扫描率待重新应用":
-		h.status, h.color = d.Status, uiAmber
+		h.status, h.color = "请重新应用按键扫描率", uiAmber
 	case !d.MatchesTarget(want):
-		h.status, h.color = "部分设置未读回", uiAmber
-	default:
-		h.status, h.color = "已核对一致", uiGreen
+		h.status, h.color = "部分设置无法读取", uiAmber
 	}
 }
 
@@ -102,8 +133,14 @@ func settingValue(brand string, field hub.SettingField, p hub.Parameters) string
 	case hub.LODField:
 		return endgameLODLabel(p.LOD)
 	case hub.PowerSavingField:
+		if p.PowerSaving == 0 {
+			return "关闭"
+		}
 		return fmt.Sprintf("%d 分钟", p.PowerSaving)
 	case hub.DeepSleepField:
+		if p.DeepSleep == 0 {
+			return "关闭"
+		}
 		return fmt.Sprintf("%d 分钟", p.DeepSleep)
 	case hub.ENCField:
 		return onOff(p.MicENC)
@@ -127,7 +164,7 @@ func settingValue(brand string, field hub.SettingField, p hub.Parameters) string
 	case hub.ScanField:
 		return fmt.Sprintf("%d Hz", p.RapooOptical.KeyScanHz)
 	case hub.FloorField:
-		return onOff(!p.RapooOptical.DisableReleaseFloor)
+		return onOff(p.RapooOptical.DisableReleaseFloor)
 	case hub.DebounceField:
 		return fmt.Sprintf("%d ms", p.RapooOptical.ReleaseDebounceMS)
 	}
@@ -168,7 +205,9 @@ func (u *nativeUI) hardwareCard(d *hub.Device) {
 	h := &u.text.hardware
 	u.card(256, 314, 488, 462, 16)
 	u.label("设备设置", 280, 334, 126, 34, 21, uiBold, uiText, 0)
-	u.label(h.status, 408, 334, 228, 34, 13, 600, h.color, dtRight)
+	if h.observed && h.status != "" {
+		u.label(h.status, 408, 334, 228, 34, 13, 600, h.color, dtRight)
+	}
 	refresh := !u.busy && u.state.RefreshingID == "" && !u.state.Conflicts[d.Brand]
 	if u.building && refresh {
 		u.hit("device:refresh", 650, 334, 70, 34, func() {
@@ -176,14 +215,14 @@ func (u *nativeUI) hardwareCard(d *hub.Device) {
 		})
 	}
 	u.button("device:refresh", "刷新", "", 650, 334, 70, 34, uiNormal, refresh)
-	u.label("目标配置", 280, 382, 88, 26, 13, 500, uiMuted, 0)
+	u.label("配置", 280, 382, 88, 26, 13, 500, uiMuted, 0)
 	u.label(h.target, 374, 382, 208, 26, 14, 600, uiText, 0)
 	const pageSize = 5
 	page := u.profilePager("diff:prev", "diff:next", &u.diffPage, &h.pages, len(h.rows), pageSize, 600, 378)
 	if len(h.rows) > 0 {
-		u.label("差异项", 280, 425, 136, 24, 12, 500, uiMuted, 0)
-		u.label("硬件", 424, 425, 136, 24, 12, 500, uiMuted, dtRight)
-		u.label("配置", 573, 425, 147, 24, 12, 500, uiMuted, dtRight)
+		u.label("不同的设置", 280, 425, 136, 24, 12, 500, uiMuted, 0)
+		u.label("设备当前值", 424, 425, 136, 24, 12, 500, uiMuted, dtRight)
+		u.label("配置值", 573, 425, 147, 24, 12, 500, uiMuted, dtRight)
 		for i := page * pageSize; i < min(len(h.rows), (page+1)*pageSize); i++ {
 			y := 454 + (i%pageSize)*39
 			row := h.rows[i]
@@ -193,13 +232,30 @@ func (u *nativeUI) hardwareCard(d *hub.Device) {
 			u.label(row.target, 573, y+1, 147, 38, 13, 600, uiText, dtRight)
 		}
 	} else if h.observed {
-		u.label("硬件读回", 280, 448, 440, 28, 13, 500, uiMuted, 0)
-		u.homeSummaryChips(280, 488, uiAccentHover)
+		labels := [...]string{"性能模式", "回报率", "移动同步"}
+		count := len(labels)
+		switch d.Brand {
+		case "rapoo":
+			labels[2] = "休眠时间"
+		case "moondrop":
+			count = 2
+			labels[0], labels[1] = "拾音模式", "数字增益"
+		}
+		for i := range count {
+			height := 216 / count
+			y := 440 + height*i
+			u.line(280, y, 720, y, 1, uiDivider)
+			u.label(labels[i], 280, y, 152, height, 14, 500, uiMuted, 0)
+			u.label(h.current[i], 440, y, 280, height, 16, 600, uiText, dtRight)
+		}
 	} else {
-		u.label("读回设备设置后可与目标配置核对", 280, 486, 440, 32, 14, 500, uiMuted, dtCenter)
+		u.label(h.status, 280, 502, 440, 42, 16, 600, h.color, dtCenter)
 	}
 	u.line(280, 660, 720, 660, 1, uiDivider)
-	u.label(h.draft, 280, 668, 440, 29, 13, 500, uiMuted, 0)
+	if h.draft != "" {
+		u.label("正在编辑", 280, 668, 88, 29, 13, 500, uiMuted, 0)
+		u.label(h.draft, 374, 668, 346, 29, 14, 600, uiText, 0)
+	}
 	reapply := h.canReapply && !u.busy && !u.dirty
 	adopt := h.observed && !h.pending && !u.busy
 	if u.building && reapply {
@@ -208,7 +264,7 @@ func (u *nativeUI) hardwareCard(d *hub.Device) {
 			if u.visible && u.foregroundActive && u.engine != nil && u.requireClean() {
 				u.startWork(func() error {
 					if err := u.engine.Reapply(id); err != nil {
-						return fmt.Errorf("应用失败，请检查设备状态后重试")
+						return fmt.Errorf("%s", hub.ApplyFailureResult(err))
 					}
 					return nil
 				}, "正在应用配置…", "已重新应用配置")
@@ -219,7 +275,11 @@ func (u *nativeUI) hardwareCard(d *hub.Device) {
 		u.hit("device:adopt", 472, 708, 248, 42, u.adoptObserved)
 	}
 	u.button("device:reapply", "重新应用配置", "", 280, 708, 180, 42, uiNormal, reapply)
-	u.button("device:adopt", "采纳当前硬件值到草稿", "", 472, 708, 248, 42, uiNormal, adopt)
+	adoptLabel := "复制设备设置到此配置"
+	if h.draft != "" {
+		adoptLabel = "复制到正在编辑的配置"
+	}
+	u.button("device:adopt", adoptLabel, "", 472, 708, 248, 42, uiNormal, adopt)
 }
 
 func (u *nativeUI) adoptObserved() {
@@ -233,6 +293,6 @@ func (u *nativeUI) adoptObserved() {
 	}
 	u.pruneRestoredOverride(&u.config)
 	u.dirty = !equalDraft(u.config, u.state.Config)
-	u.note, u.noteError = "硬件值已采纳到草稿", false
+	u.note, u.noteError = "已复制设备设置，请保存配置", false
 	u.layout()
 }

@@ -83,7 +83,7 @@ func TestDiagnosticSummaryOnlyIncludesSafeDeviceFacts(t *testing.T) {
 	s := e.Snapshot()
 	s.Foreground = secret
 	s.Devices = []Device{{ID: "headset", Brand: "moondrop", Name: secret, MouseModel: "MOONDROP GM01", IdentityStatus: IdentityCurrent, IdentitySource: secret, IdentityCode: secret,
-		path: secret, Firmware: "1.5.8", MicGainSupported: true, Status: secret, lastResult: "应用后核对失败", recovering: true}}
+		path: secret, Firmware: "1.5.8", MicGainSupported: true, Status: secret, lastResult: "应用失败：设备设置与配置不同", recovering: true}}
 	s.Conflicts["moondrop"] = true
 	for range 90 {
 		e.recordEvent("headset", "读取失败", secret)
@@ -92,7 +92,7 @@ func TestDiagnosticSummaryOnlyIncludesSafeDeviceFacts(t *testing.T) {
 	e.event("private.exe")
 	s.Events = e.state.Events
 	summary := s.Diagnostics("headset", "V1.0", Counters{}).Summary()
-	for _, word := range []string{"V1.0", "MOONDROP GM01", "接收器在线回复", "1.5.8", "麦克风增益", "核对失败", "暂停通信", "等待设备响应"} {
+	for _, word := range []string{"V1.0", "MOONDROP GM01", "接收器在线回复", "1.5.8", "麦克风增益", "设备设置与配置不同", "暂停通信", "等待设备响应", "主动收发报告"} {
 		if !strings.Contains(summary, word) {
 			t.Fatalf("missing %q: %s", word, summary)
 		}

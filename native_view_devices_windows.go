@@ -184,12 +184,15 @@ func (u *nativeUI) homeSummary(d *hub.Device) [3]string {
 		return summary
 	}
 	if headset {
-		summary[0], summary[1] = "原声拾音", "数字增益 关"
-		if p.MicENC {
+		if d.MicENCSupported && p.MicENC {
 			summary[0] = "双麦降噪 开"
+		} else if d.MicENCSupported {
+			summary[0] = "原声拾音"
 		}
-		if p.MicGainEnabled {
+		if d.MicGainSupported && p.MicGainEnabled {
 			summary[1] = fmt.Sprintf("数字增益 +%d dB", p.MicGain)
+		} else if d.MicGainSupported {
+			summary[1] = "数字增益 关"
 		}
 		return summary
 	}
@@ -204,26 +207,26 @@ func (u *nativeUI) homeSummary(d *hub.Device) [3]string {
 	return summary
 }
 
-func homeDeviceSubtitle(d *hub.Device, title, activeProfile string) string {
+func homeDeviceSubtitle(d *hub.Device, title string) string {
 	switch {
 	case d == nil:
-		return "请接入受支持的无线接收器或有线鼠标"
+		return "请连接接收器或有线鼠标"
 	case d.IdentityStatus == hub.IdentityInvalid:
-		return "设备识别失败"
+		return "请重新连接设备"
 	case !deviceOnline(d) && d.Brand == "moondrop":
-		return "接收器在线 · 开启耳机电源后自动同步"
+		return "请打开耳机"
 	case !deviceOnline(d):
-		return "接收器在线 · 唤醒鼠标后自动同步配置"
+		return "请唤醒鼠标"
 	}
-	if model := mouseIdentityText(d); model != "" && !containsModel(title, model) {
-		return "硬件型号 · " + model
+	if model := d.MouseModel; model != "" && !containsModel(title, model) {
+		return model
 	}
-	return "目标配置 · " + activeProfile
+	return ""
 }
 
 func homeDeviceCaption(d *hub.Device, title string) string {
 	if deviceOnline(d) {
-		if model := mouseIdentityText(d); model != "" && !containsModel(title, model) {
+		if model := d.MouseModel; model != "" && !containsModel(title, model) {
 			return model
 		}
 	}
@@ -266,15 +269,15 @@ func (u *nativeUI) viewHome() {
 		brand = d.Brand
 	}
 	if u.building {
-		u.text.deviceTitle = "连接鼠标"
-		u.text.homePrimary = "进入性能调校"
+		u.text.deviceTitle = "未连接设备"
+		u.text.homePrimary = "性能调校"
 		if brand == "moondrop" {
 			u.text.homePrimary = "麦克风设置"
 		}
 		if d != nil {
 			u.text.deviceTitle = u.displayName(*d)
 		}
-		u.text.homeSubtitle = homeDeviceSubtitle(d, u.text.deviceTitle, u.text.hardware.target)
+		u.text.homeSubtitle = homeDeviceSubtitle(d, u.text.deviceTitle)
 		u.text.homeSummary = u.homeSummary(d)
 	}
 	name := u.text.deviceTitle
@@ -293,19 +296,29 @@ func (u *nativeUI) viewHome() {
 		}
 	}
 	u.label(name, 294, 177, titleWidth, 52, titleSize, uiBold, uiText, 0)
-	u.label(u.text.homeSubtitle, 294, 232, titleWidth, 28, 13, uiNormalWeight, uiMuted, 0)
-	u.batteryCard(d, 294, 283)
+	batteryY := 255
+	if u.text.homeSubtitle != "" {
+		u.label(u.text.homeSubtitle, 294, 232, titleWidth, 28, 13, uiNormalWeight, uiMuted, 0)
+		batteryY = 275
+	}
+	u.batteryCard(d, 294, batteryY)
 	hw := &u.text.hardware
-	u.label(hw.status, 294, 355, titleWidth, 24, 13, 600, hw.color, 0)
+	if deviceOnline(d) && hw.status != "" {
+		u.label(hw.status, 294, 350, titleWidth, 26, 14, 600, hw.color, 0)
+	}
 	if hw.differences != "" {
-		u.label(hw.differences, 294, 383, 354, 30, 14, 500, uiText, 0)
+		u.label(hw.differences, 294, 383, titleWidth, 30, 14, 500, uiText, 0)
 	} else if hw.observed {
-		u.homeSummaryChips(294, 383, uiAccentHover)
+		y := 365
+		if hw.status != "" {
+			y = 383
+		}
+		u.homeSummaryChips(294, y, uiAccentHover)
 	}
 	u.button("home.performance", u.text.homePrimary, "arrow-up-right", 294, 452, 170, 44, uiPrimary, d != nil)
 	u.button("home.advanced", "高级参数", "", 476, 452, 140, 44, uiNormal, d != nil)
 	if d != nil {
-		u.button("home.overview", "查看设备设置与生效来源", "", 294, 508, 322, 38, uiNormal, true)
+		u.button("home.overview", "设备信息", "", 294, 508, 322, 38, uiNormal, true)
 	}
 	if u.building && d != nil {
 		u.hit("home.overview", 294, 508, 322, 38, func() { u.navigate("overview") })
@@ -424,17 +437,16 @@ func (u *nativeUI) viewOverview() {
 	}
 	if u.building {
 		u.text.storedDeviceName = u.config.DeviceNames[d.ID]
-		u.text.model = mouseIdentityText(d)
-		if d.Brand == "moondrop" {
-			u.text.model = d.Name
-			if d.MouseModel != "" {
-				u.text.model = d.MouseModel
-			}
-			if d.Firmware != "" {
-				u.text.model += " · 固件 v" + d.Firmware
-			}
+		u.text.model = d.MouseModel
+		if containsModel(u.text.deviceTitle, u.text.model) {
+			u.text.model = ""
 		}
-		u.text.homeSummary = u.homeSummary(d)
+		if d.Brand == "moondrop" && d.Firmware != "" {
+			if u.text.model != "" {
+				u.text.model += " · "
+			}
+			u.text.model += "固件 v" + d.Firmware
+		}
 	}
 	u.card(256, 86, 996, 208, 18)
 	brand, color := deviceBrandVisual(d.Brand)
@@ -442,9 +454,13 @@ func (u *nativeUI) viewOverview() {
 	u.deviceVisual(d, 888, 94, 340, 192)
 	u.chip(brand, 280, 108, 138, 26, color, uiSub)
 	u.connectionChip(connection, 428, 108, fg, bg)
-	u.label(u.text.deviceTitle, 280, 139, 340, 42, 25, uiBold, uiText, 0)
+	titleY := 150
+	if u.text.model != "" {
+		titleY = 139
+		u.label(u.text.model, 280, 180, 592, 24, 13, 500, uiMuted, 0)
+	}
+	u.label(u.text.deviceTitle, 280, titleY, 340, 42, 25, uiBold, uiText, 0)
 	u.batteryCard(d, 636, 113)
-	u.label(u.text.model, 280, 180, 592, 24, 13, 500, uiMuted, 0)
 	u.label("自定义名称", 280, 222, 102, 42, uiBody, 600, uiText, 0)
 	u.input("deviceName", u.text.storedDeviceName, 390, 222, 482, 42, !u.busy)
 	u.hardwareCard(d)

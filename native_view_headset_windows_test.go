@@ -57,9 +57,9 @@ func TestHeadsetGainSelectedVisuals(t *testing.T) {
 	paint := func() { u.viewHeadsetPerformance(u.tuningParameters()) }
 	paint()
 	indicator := renderPixel{0xff, 0xc4, 0x98, 255}
-	const indicatorY = 572
+	indicatorY := int(u.hitAt(preset).area.B) - 6
 	requireRenderPixel(t, &u.canvas, int(preset.X), indicatorY, indicator)
-	if top, bottom := pixelAt(&u.canvas, int(preset.X), 498), pixelAt(&u.canvas, int(preset.X), 566); top[1] <= bottom[1] {
+	if top, bottom := pixelAt(&u.canvas, int(preset.X), 452), pixelAt(&u.canvas, int(preset.X), 566); top[1] <= bottom[1] {
 		t.Fatalf("selected preset lacks a bright-to-dark gradient: top=%v, bottom=%v", top, bottom)
 	}
 	if n := testing.AllocsPerRun(30, paint); n != 0 {
@@ -74,10 +74,10 @@ func TestHeadsetGainSelectedVisuals(t *testing.T) {
 
 	u.navigate("parameters")
 	u.viewHeadsetParameters(u.tuningParameters())
-	requireRenderPixel(t, &u.canvas, 674, 274, bgraHeadsetPixel(uiSub))
+	requireRenderPixel(t, &u.canvas, 696, 445, bgraHeadsetPixel(uiMuted))
 	clickTuningControl(t, u, "micGain:toggle")
 	u.viewHeadsetParameters(u.tuningParameters())
-	requireRenderPixel(t, &u.canvas, 674, 274, bgraHeadsetPixel(uiSelectedBG))
+	requireRenderPixel(t, &u.canvas, 696, 445, bgraHeadsetPixel(uiAccent))
 	if n := testing.AllocsPerRun(30, func() { u.viewHeadsetParameters(u.tuningParameters()) }); n != 0 {
 		t.Fatalf("headset parameters paint allocated %v times per run", n)
 	}
@@ -163,7 +163,7 @@ func TestHeadsetTuningRespectsIndependentFirmwareCapabilities(t *testing.T) {
 
 	d.IdentityStatus = hub.IdentityCached
 	u.layout()
-	if u.text.headset.firmware != "离线未知" || !u.editSpecs[0].enabled {
+	if u.text.headset.firmware != "未连接" || !u.editSpecs[0].enabled {
 		t.Fatalf("offline device kept stale firmware or disabled draft editing: %+v, %+v", u.text.headset, u.editSpecs)
 	}
 	clickTuningControl(t, u, "micGain:tick:7")

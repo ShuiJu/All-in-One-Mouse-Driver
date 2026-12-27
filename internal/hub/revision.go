@@ -7,7 +7,7 @@ import (
 	"strings"
 )
 
-var ErrConfigConflict = errors.New("配置已在其他操作中更改，请重置草稿后重新编辑")
+var ErrConfigConflict = errors.New("配置已更改，请重置后再编辑")
 
 // Merge only the changes made since base. Presence is significant: removing
 // an override or a binding is different from setting a zero value.

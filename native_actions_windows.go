@@ -103,8 +103,8 @@ func endgameSummary(p hub.Parameters) string {
 	if p.MotionSync {
 		sync = "开"
 	}
-	return fmt.Sprintf("LOD %s · %d Hz · 最高帧数 %s · 移动同步 %s · 省电 %s · 深度休眠 %s",
-		endgameLODLabel(p.LOD), p.Poll, onOff(p.Mode == "competitive"), sync, minutes(p.PowerSaving), minutes(p.DeepSleep))
+	return fmt.Sprintf("抬升高度 %s · %d Hz · %s · 移动同步 %s · 省电 %s · 深度休眠 %s",
+		endgameLODLabel(p.LOD), p.Poll, deviceModeText("endgame", p.Mode), sync, minutes(p.PowerSaving), minutes(p.DeepSleep))
 }
 
 func brandDisplayName(brand string) string {
@@ -122,19 +122,6 @@ func brandDisplayName(brand string) string {
 	default:
 		return brand
 	}
-}
-
-func mouseIdentityText(d *hub.Device) string {
-	if d == nil || d.IdentityStatus == hub.IdentityCached || d.IdentityStatus == hub.IdentityUnavailable || d.IdentityStatus == hub.IdentityDisconnected {
-		return "离线"
-	}
-	if d.MouseModel != "" {
-		return d.MouseModel
-	}
-	if d.IdentityCode != "" {
-		return "未识别（" + d.IdentityCode + "）"
-	}
-	return "未取得型号"
 }
 
 func (u *nativeUI) displayName(d hub.Device) string {
@@ -239,7 +226,7 @@ func (u *nativeUI) saveCollected(intent saveIntent) {
 	apply := intent == saveAndApply
 	success := "已保存"
 	if apply {
-		success = "已保存并应用到当前设备"
+		success = "已保存并应用"
 	}
 	u.startWork(func() error {
 		if err := u.engine.UpdateIfRevision(base, c); err != nil {
@@ -247,7 +234,7 @@ func (u *nativeUI) saveCollected(intent saveIntent) {
 		}
 		if apply {
 			if err := u.engine.ApplyManual(deviceID, profileID); err != nil {
-				return uiApplyError{fmt.Errorf("配置已保存，设备应用失败：%w", err)}
+				return uiApplyError{fmt.Errorf("配置已保存，%s", hub.ApplyFailureResult(err))}
 			}
 		}
 		return nil
@@ -285,7 +272,7 @@ func (u *nativeUI) openImport(brand string) {
 		}
 		info, err := os.Stat(path)
 		if err != nil || info.Size() > 1024*1024 {
-			return uiWorkResult{note: "无法读取文件或文件超过 1 MB", failed: true}
+			return uiWorkResult{note: "无法读取文件，请检查文件权限和大小（上限 1 MB）", failed: true}
 		}
 		var source hub.Config
 		if brand != "" {

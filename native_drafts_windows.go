@@ -261,7 +261,7 @@ func (u *nativeUI) draftSave() (hub.State, hub.Config) {
 
 func (u *nativeUI) requestReset() {
 	if len(u.parkedEdits) != 0 {
-		u.ask("重置所有更改？", "放弃更改", []string{"还有暂存的无效输入。重置会清除这些输入和所有未保存的更改。"}, u.discardEdits)
+		u.ask("放弃所有未保存的更改？", "放弃更改", []string{"其他页面中尚未保存的输入也会被清除。"}, u.discardEdits)
 		return
 	}
 	u.discardEdits()

@@ -13,7 +13,7 @@ type uiImport struct {
 	page            int
 	pages           string
 	plan            hub.ImportPlan
-	summary         [4]string
+	summary         [5]string
 	warning, target string
 	rows            [5]struct{ id, kind string }
 	ready           bool
@@ -33,40 +33,67 @@ func newImport(base hub.State, source hub.Config) *uiImport {
 // this exact plan, including the revision and optical confirmation policy.
 func (p *uiImport) update() {
 	plan, err := hub.PlanImport(p.base, p.source, p.options)
-	p.plan, p.ready, p.warning, p.summary = plan, false, "", [4]string{}
+	p.plan, p.ready, p.warning, p.summary = plan, false, "", [5]string{}
 	if err != nil {
 		p.warning = err.Error()
 		return
 	}
 	p.ready = plan.Added+plan.Replaced+plan.BindingsAdded > 0
-	p.summary[0] = fmt.Sprintf("配置　新增 %d　替换 %d　移除 %d　　　设备独立设置　导入 %d　移除 %d", plan.Added, plan.Replaced, plan.Removed, plan.Overrides, plan.OverridesRemoved)
-	conflict := "保留原绑定"
-	if p.options.Mode == hub.ImportReplace {
-		conflict = "以文件为准"
+	row := 0
+	add := func(line string) {
+		p.summary[row] = line
+		row++
 	}
-	p.summary[1] = fmt.Sprintf("程序绑定　新增 %d　冲突 %d（%s）　移除 %d　跳过缺失配置 %d", plan.BindingsAdded, plan.Conflicts, conflict, plan.BindingsRemoved, plan.Missing)
-	p.summary[2] = "默认配置　保持不变"
+	if plan.Added+plan.Replaced+plan.Removed > 0 {
+		add(fmt.Sprintf("配置　新增 %d　替换 %d　删除 %d", plan.Added, plan.Replaced, plan.Removed))
+	}
+	if plan.Overrides+plan.OverridesRemoved > 0 {
+		add(fmt.Sprintf("设备专用设置　导入 %d　删除 %d", plan.Overrides, plan.OverridesRemoved))
+	}
+	if plan.BindingsAdded+plan.Conflicts+plan.BindingsRemoved+plan.Missing > 0 {
+		line := fmt.Sprintf("程序绑定　新增 %d", plan.BindingsAdded)
+		if plan.Conflicts > 0 {
+			if p.options.Mode == hub.ImportReplace {
+				line += fmt.Sprintf("　替换 %d", plan.Conflicts)
+			} else {
+				line += fmt.Sprintf("　保留原绑定 %d", plan.Conflicts)
+			}
+		}
+		if plan.BindingsRemoved > 0 {
+			line += fmt.Sprintf("　删除 %d", plan.BindingsRemoved)
+		}
+		if plan.Missing > 0 {
+			line += fmt.Sprintf("　缺少配置，跳过 %d 条", plan.Missing)
+		}
+		add(line)
+	}
 	if plan.DefaultChanged {
-		p.summary[2] = "默认配置　" + plan.OldDefault + "　→　" + plan.NewDefault
+		add("默认配置　" + plan.OldDefault + "　→　" + plan.NewDefault)
 	}
-	p.summary[3] = "光微动管理　保持不变"
 	if plan.NeedsConfirmation() || plan.OpticalDisabled > 0 {
-		p.summary[3] = fmt.Sprintf("光微动管理　启用 %d 台　关闭 %d 台", plan.OpticalEnabled, plan.OpticalDisabled)
+		add(fmt.Sprintf("光微动改装　导入后开启 %d 台　关闭 %d 台", plan.OpticalEnabled, plan.OpticalDisabled))
+	}
+	switch p.options.Mode {
+	case hub.ImportReplace:
+		p.warning = "将自动备份原配置，并删除文件中没有的配置和程序绑定。"
+	case hub.ImportBindings:
+		p.warning = "保留已有绑定，只添加新的程序绑定。"
+		if !p.ready {
+			p.warning = "没有可添加的程序绑定"
+		}
+	case hub.ImportProfiles:
+		p.warning = "选中已有配置会替换其中的所有设置。"
+		if !p.ready {
+			p.warning = "请选择要导入的配置。选中已有配置会替换其中的所有设置。"
+		}
 	}
 	if p.options.Mode != hub.ImportReplace {
 		for _, on := range p.source.DeviceOpticalMod {
 			if on {
-				p.summary[3] += "　·　不导入文件中的管理开关"
+				p.warning += " 不导入光微动改装开关。"
 				break
 			}
 		}
-	}
-	if p.options.Mode == hub.ImportReplace {
-		p.warning = "完整替换会移除文件中没有的配置和绑定。原配置将自动备份。"
-	} else if p.options.Mode == hub.ImportBindings {
-		p.warning = "仅添加同一程序和设备范围内尚不存在的绑定。"
-	} else {
-		p.warning = "已预选新增配置。勾选已有配置会替换其全部参数，程序绑定和默认配置保持不变。"
 	}
 }
 
@@ -97,18 +124,18 @@ func (u *nativeUI) commitImport() {
 		lines = append(lines, opticalRetention, opticalRestore)
 	}
 	if plan.NeedsConfirmation() {
-		lines = append(lines, "仅适用于已换装光微动小板的设备。各配置使用以下设置。")
+		lines = append(lines, "以下设置仅适用于已换装光微动小板的鼠标。")
 		for _, o := range plan.OpticalSettings() {
 			lines = append(lines, opticalDescription(o))
 		}
 	}
-	u.ask("确认光微动管理变更？", "确认并导入", lines, func() { commit(true) })
+	u.ask("确认更改光微动设置？", "确认并导入", lines, func() { commit(true) })
 }
 
 var importModes = [...]struct{ id, label string }{
-	{"import:replace", "完整替换配置"},
-	{"import:profiles", "仅导入选中或新增配置"},
-	{"import:bindings", "仅合并程序绑定"},
+	{"import:replace", "替换全部配置"},
+	{"import:profiles", "导入所选配置"},
+	{"import:bindings", "仅导入程序绑定"},
 }
 
 func (u *nativeUI) viewImport() {
@@ -125,7 +152,7 @@ func (u *nativeUI) viewImport() {
 	}
 	u.label(p.warning, 174, 172, 932, 28, 14, 500, uiAmber, 0)
 	if p.options.Mode == hub.ImportBindings {
-		u.label("找不到对应配置时", 174, 236, 234, 40, 15, 600, uiText, 0)
+		u.label("本地缺少对应配置时", 174, 236, 234, 40, 15, 600, uiText, 0)
 		if u.building {
 			index := 0
 			profiles := p.base.Config.Profiles
@@ -163,7 +190,7 @@ func (u *nativeUI) viewImport() {
 			if u.building {
 				row.id, row.kind = "import:select:"+f.ID, "新增"
 				if old, ok := p.base.Config.Find(f.ID); ok {
-					row.kind = "替换 · " + old.Name
+					row.kind = "替换：" + old.Name
 				}
 				if !u.busy && p.options.Mode == hub.ImportProfiles {
 					u.hit(row.id, 174, y, 932, 36, func() { p.options.Selected[f.ID] = !selected; p.update(); u.layout() })
@@ -180,7 +207,10 @@ func (u *nativeUI) viewImport() {
 	}
 	u.line(174, 456, 1106, 456, 1, uiDivider)
 	for i, s := range p.summary {
-		u.label(s, 174, 466+36*i, 932, 32, 14, 500, uiText, 0)
+		if s == "" {
+			break
+		}
+		u.label(s, 174, 466+31*i, 932, 30, 14, 500, uiText, 0)
 	}
 	canCommit := p.ready && !u.busy && p.base.ConfigRevision == u.state.ConfigRevision
 	msg := u.note

@@ -982,7 +982,7 @@ func (u *nativeUI) editCommand(hwnd, code uintptr) bool {
 					u.noteError = false
 					wasDirty := u.dirty
 					u.syncDirty()
-					if wasDirty != u.dirty || e.key == "sleep" || e.key == "name" || e.key == "deviceName" {
+					if wasDirty != u.dirty || e.key == "sleep" || e.key == "rapooSleep" || e.key == "name" || e.key == "deviceName" {
 						u.layout()
 					} else if e.key == "micGain" {
 						u.updateHeadsetGainPreview()

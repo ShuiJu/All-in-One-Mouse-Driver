@@ -252,7 +252,7 @@ func TestSettingsUpdateStateAndSidebarDot(t *testing.T) {
 	u.upd.phase = updateIdle
 	u.upd.latest = nil
 	u.startCheckUpdate()
-	if u.upd.phase != updateError || u.upd.statusText != "UI 验证模式不联网检查" {
+	if u.upd.phase != updateError || u.upd.statusText != "测试模式下不检查更新" {
 		t.Fatalf("QA check update did not short-circuit offline: phase=%v text=%q", u.upd.phase, u.upd.statusText)
 	}
 }

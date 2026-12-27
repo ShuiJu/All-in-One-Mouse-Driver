@@ -67,7 +67,7 @@ func main() {
 	}
 	if *updateWaitPID != 0 {
 		if err := updater.WaitForProcessExit(*updateWaitPID, 15*time.Second); err != nil {
-			message(err.Error() + "\n旧版本备份已保留。")
+			message("无法确认旧版本已退出。请关闭 Mouse Hub 后重新打开。\n旧版本备份已保留。")
 			return
 		}
 	}

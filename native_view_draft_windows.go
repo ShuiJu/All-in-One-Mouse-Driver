@@ -6,6 +6,11 @@ import (
 	"mousehub/internal/hub"
 )
 
+const (
+	brandSettings  = "同品牌通用"
+	deviceSettings = "仅此设备"
+)
+
 type uiDraftSummary struct {
 	scope, target, fields        string
 	overridden, canCopy, changes bool
@@ -17,8 +22,8 @@ var fieldNames = [...]string{
 	hub.SleepField: "休眠", hub.TrajectoryField: "追踪轨迹", hub.LODField: "抬升高度",
 	hub.PowerSavingField: "省电", hub.DeepSleepField: "深度休眠",
 	hub.ENCField: "双麦降噪", hub.GainField: "数字增益",
-	hub.RFPowerField: "射频功率", hub.ProtocolField: "无线协议", hub.RTField: "按键触发",
-	hub.ScanField: "按键扫描率", hub.FloorField: "释放保护", hub.DebounceField: "释放去抖",
+	hub.RFPowerField: "无线发射功率", hub.ProtocolField: "无线协议", hub.RTField: "按键触发",
+	hub.ScanField: "按键扫描率", hub.FloorField: "允许低于 8 ms", hub.DebounceField: "松开延迟",
 }
 
 func fieldList(fields []hub.SettingField) string {
@@ -51,10 +56,10 @@ func (u *nativeUI) buildDraftActions() {
 		t.chips[i].x, t.chips[i].w = x, min(w, 1228-x)
 		x += w + 10
 	}
-	t.scope = "继承品牌默认"
+	t.scope = brandSettings
 	t.overridden = p.Overrides(d)
 	if t.overridden {
-		t.scope = "设备独立覆盖"
+		t.scope = deviceSettings
 		if !u.busy {
 			u.hit("draft:inherit", 880, 646, 148, 36, func() {
 				u.change(func() {
@@ -87,7 +92,7 @@ func (u *nativeUI) buildDraftActions() {
 			t.target, t.fields = name, fieldList(plan.Fields)
 			t.changes = len(plan.Fields) > 0
 			if !t.changes {
-				t.fields = "可复制的参数已一致"
+				t.fields = "无需更改"
 			} else if !u.busy {
 				u.hit("draft:confirm", 1116, 699, 112, 38, func() {
 					if u.busy || !u.validEdits() {
@@ -101,7 +106,7 @@ func (u *nativeUI) buildDraftActions() {
 					}
 					*p.EditDevice(other) = plan.Values
 					u.copyTarget, u.dirty = "", !equalDraft(u.config, u.state.Config) || len(u.parkedEdits) > 0
-					u.note, u.noteError = "已复制到草稿，请保存配置", false
+					u.note, u.noteError = "已复制，请保存配置", false
 					u.layout()
 				})
 			}
@@ -134,14 +139,20 @@ func (u *nativeUI) draftSummary() {
 	}
 	t := &u.text.draft
 	u.card(256, 630, 996, 132, 16)
-	u.label("配置草稿", 280, 648, 106, 32, 20, uiBold, uiText, 0)
-	u.chip(t.scope, 392, 650, 114, 28, uiAccentHover, uiSelectedBG)
-	u.label(u.text.hardware.status, 522, 648, 344, 32, 13, 500, u.text.hardware.color, 0)
+	u.label("参数预览", 280, 648, 106, 32, 20, uiBold, uiText, 0)
+	scope := t.scope
+	if u.text.headset.gainChanged {
+		scope = deviceSettings
+	}
+	u.chip(scope, 392, 650, 102, 28, uiAccentHover, uiSelectedBG)
+	if hw := &u.text.hardware; hw.status != "" {
+		u.label(hw.status, 510, 648, 356, 32, 13, 500, hw.color, 0)
+	}
 	if t.overridden {
-		u.button("draft:inherit", "恢复继承品牌默认", "", 880, 646, 148, 36, uiNormal, !u.busy)
+		u.button("draft:inherit", "恢复同品牌设置", "", 880, 646, 148, 36, uiNormal, !u.busy)
 	}
 	if t.canCopy {
-		u.dropdown("draft:copy", "复制参数到其他设备", 1038, 646, 190, 36, !u.busy)
+		u.dropdown("draft:copy", "复制到其他设备", 1038, 646, 190, 36, !u.busy)
 	}
 	if t.target != "" {
 		u.label("复制到", 280, 699, 50, 38, 13, 500, uiMuted, 0)
