@@ -34,9 +34,10 @@ const (
 )
 
 // ---------------- Trajectory ----------------
-// 追踪轨迹：顺滑灵敏/稳定易控（VAXEE 官方模式名）
+// 追踪轨迹：顺滑灵敏（Smooth & Responsive）/ 稳定易控（Stable & Controlled），VAXEE 官方模式名
 // 抓包确认：cmd=0x13，byte3=0x02 表示“顺滑灵敏”，byte3=0x01 表示“稳定易控”。[1](https://maynoothuniversity-my.sharepoint.com/personal/shengwei_huang_2022_mumail_ie/Documents/Microsoft%20Copilot%20Chat%20Files/config.txt)
-// 固件实现机制未公开，界面与文档不要写成滤波/微动策略等推测描述。
+// E1 固件逆向机制：全链路无 XY 软件滤波，模式值写入 RAM 0x20004BC8；稳定易控在 4K 使用 248.875 µs 周期（顺滑灵敏 248 µs），
+// 并在调度门控 0x20001EFC 先等待 ROM[0x860] 发送就绪，未就绪时不消费单槽位移缓存（反压）。界面不要写成滤波/微动策略等推测描述。
 type TrajectoryMode byte
 
 const (
