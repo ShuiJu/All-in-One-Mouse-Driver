@@ -90,7 +90,7 @@ PARO 从自己的原厂固件独立适配。两种型号的顺滑与稳定模式
 
 ### 下载运行
 
-1. 打开 [最新发布](https://github.com/ShuiJu/All-in-One-Mouse-Driver/releases/latest)，下载 Windows x64 可执行文件，当前版本的附件名为 `MouseHub.V0.2.5.exe`。
+1. 打开 [最新发布](https://github.com/ShuiJu/All-in-One-Mouse-Driver/releases/latest)，下载 Windows x64 可执行文件，当前版本的附件名为 `MouseHub.V0.2.6.exe`。
 2. 将程序放在有写入权限的独立目录中，双击运行；无需安装 Go，也无需安装常驻服务。
 3. 程序会在同目录创建 `data/`。升级时退出旧实例、替换可执行文件并保留 `data/`，即可继续使用已有配置。
 
@@ -109,7 +109,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\build.ps1
 .\build\MouseHub.exe
 ```
 
-`build.ps1` 会先执行 `go test ./...`，再生成 `build/MouseHub.exe` 和同内容的发布附件 `build/MouseHub.V0.2.5.exe`。`build/` 是本地构建输出，不随 Git 提交。
+`build.ps1` 会先执行 `go test ./...`，再生成 `build/MouseHub.exe` 和同内容的发布附件 `build/MouseHub.V0.2.6.exe`。`build/` 是本地构建输出，不随 Git 提交。
 
 ### 首次配置
 
@@ -137,7 +137,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\build.ps1
 | `--hidden` | 启动后直接收进托盘 |
 | `--data <directory>` | 指定独立数据目录 |
 | `--probe` | 输出包含版本、设备身份与旧工具冲突信息的 JSON，不应用配置 |
-| `--version` | 输出版本号（如 `V0.2.5`）并退出，不打开窗口或访问设备 |
+| `--version` | 输出版本号（如 `V0.2.6`）并退出，不打开窗口或访问设备 |
 | `--qa` | 不写入设备的隔离 UI 验证模式 |
 
 ```powershell
