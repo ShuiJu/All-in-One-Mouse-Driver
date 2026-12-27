@@ -62,19 +62,6 @@ func (e *Engine) stopBattery() {
 	}
 }
 
-func (r *batteryReports) removed(path, container string) {
-	for _, w := range r.active {
-		match := container == w.info.ContainerID
-		if container == "" || w.info.ContainerID == "" {
-			match = recoveryPathMatches(w.info.ReportPath, path) || recoveryPathMatches(w.info.Path, path)
-		}
-		if match {
-			// Even a coalesced reconnect can reuse both the ID and HID path.
-			w.cancel()
-		}
-	}
-}
-
 func (r *batteryReports) stopAll() {
 	r.blocked = true
 	for id, w := range r.active {
@@ -137,7 +124,7 @@ func (e *Engine) acceptBattery(u batteryUpdate) bool {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	w := u.watch
-	if w.ctx.Err() != nil || !e.foregroundActive.Load() || e.reports == nil || e.reports.active[w.id] != w || e.state.Conflicts["rapoo"] {
+	if w.ctx.Err() != nil || !e.visible || !e.foregroundActive || e.reports == nil || e.reports.active[w.id] != w || e.state.Conflicts["rapoo"] {
 		return false
 	}
 	for i := range e.state.Devices {

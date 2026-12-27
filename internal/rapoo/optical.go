@@ -1,6 +1,8 @@
 package rapoo
 
-import "fmt"
+import (
+	"mousehub/internal/platform"
+)
 
 // OpticalSettings configures the key scan rate and hidden release debounce
 // floor/delay on optical-switch-modded VT3s (24AE:1411, V1.45 firmware).
@@ -63,11 +65,11 @@ func (o OpticalSettings) Validate() error {
 	}
 	if o.KeyScanHz != 0 {
 		if _, ok := scanHzToIndex(o.KeyScanHz); !ok {
-			return fmt.Errorf("按键扫描率须为 1000/2000/4000/8000 Hz（或 0 保持当前）")
+			return platform.HIDInvalid.Errorf("按键扫描率须为 1000/2000/4000/8000 Hz（或 0 保持当前）")
 		}
 	}
 	if o.ReleaseDebounceMS != 0 && !isValidReleaseMS(o.ReleaseDebounceMS) {
-		return fmt.Errorf("释放去抖须为 1/2/4/8 ms（或 0 保持当前）")
+		return platform.HIDInvalid.Errorf("释放去抖须为 1/2/4/8 ms（或 0 保持当前）")
 	}
 	return nil
 }
@@ -102,7 +104,7 @@ func checkOpticalHardware(display string, l *opticalLayout, command exchange) er
 		return err
 	}
 	if hw[0] != 1 || hw[1] != 0 || hw[2] != 0 || hw[3] != 0 {
-		return fmt.Errorf("%s 硬件标识 %x 不是已验证的标准版，已停止光微动操作", display, hw[:4])
+		return platform.HIDUnsupported.Errorf("%s 硬件标识 %x 不是已验证的标准版，已停止光微动操作", display, hw[:4])
 	}
 	return nil
 }
@@ -113,7 +115,7 @@ func checkOpticalProfile(display string, profile uint8, command exchange) error 
 		return err
 	}
 	if current[0] != profile {
-		return fmt.Errorf("%s 活动配置槽由 %d 变为 %d，已中止光微动写入", display, profile, current[0])
+		return platform.HIDConflict.Errorf("%s 活动配置槽由 %d 变为 %d，已中止光微动写入", display, profile, current[0])
 	}
 	return nil
 }
@@ -139,7 +141,7 @@ func readOptical(display string, l *opticalLayout, command exchange) (OpticalSet
 	}
 	scanHz, ok := scanIndexToHz(scanData[1])
 	if !ok {
-		return OpticalSettings{}, fmt.Errorf("%s 返回未知按键扫描档位 0x%02X", display, scanData[1])
+		return OpticalSettings{}, platform.HIDProtocol.Errorf("%s 返回未知按键扫描档位 0x%02X", display, scanData[1])
 	}
 	delays, err := l.delays.read(command)
 	if err != nil {
@@ -150,7 +152,7 @@ func readOptical(display string, l *opticalLayout, command exchange) (OpticalSet
 		return OpticalSettings{}, err
 	}
 	if dcData[0] > 1 || delays[0] > 32 || delays[1] > 32 {
-		return OpticalSettings{}, fmt.Errorf("%s 返回超范围去抖配置 dc=%d delays=%d/%d", display, dcData[0], delays[0], delays[1])
+		return OpticalSettings{}, platform.HIDProtocol.Errorf("%s 返回超范围去抖配置 dc=%d delays=%d/%d", display, dcData[0], delays[0], delays[1])
 	}
 	out := OpticalSettings{
 		Set:                 true,
@@ -165,7 +167,7 @@ func readOptical(display string, l *opticalLayout, command exchange) (OpticalSet
 
 func applyOpticalDiff(display string, l *opticalLayout, command exchange, prev *OpticalSettings, next OpticalSettings) error {
 	if err := next.Validate(); err != nil {
-		return fmt.Errorf("%s %w", display, err)
+		return platform.HIDInvalid.Errorf("%s %w", display, err)
 	}
 	if !next.Set {
 		return nil
@@ -186,7 +188,7 @@ func applyOpticalDiff(display string, l *opticalLayout, command exchange, prev *
 	}
 	saved := original[1]
 	if _, ok := scanIndexToHz(saved); !ok {
-		return fmt.Errorf("%s 返回未知按键扫描档位 0x%02X，已停止写入", display, saved)
+		return platform.HIDProtocol.Errorf("%s 返回未知按键扫描档位 0x%02X，已停止写入", display, saved)
 	}
 	delays, err := l.delays.read(command)
 	if err != nil {
@@ -198,7 +200,7 @@ func applyOpticalDiff(display string, l *opticalLayout, command exchange, prev *
 	}
 	dc := dcData[0]
 	if dc > 1 || delays[0] > 32 || delays[1] > 32 {
-		return fmt.Errorf("%s 去抖配置超出已验证范围 dc=%d delays=%d/%d，已停止写入", display, dc, delays[0], delays[1])
+		return platform.HIDProtocol.Errorf("%s 去抖配置超出已验证范围 dc=%d delays=%d/%d，已停止写入", display, dc, delays[0], delays[1])
 	}
 
 	setScan := func(idx byte) error {
@@ -212,7 +214,7 @@ func applyOpticalDiff(display string, l *opticalLayout, command exchange, prev *
 		expected := original
 		expected[1] = idx
 		if current != expected {
-			return fmt.Errorf("%s 按键扫描率回读 %x，预期 %x", display, current[:], expected[:])
+			return platform.HIDVerification.Errorf("%s 按键扫描率回读 %x，预期 %x", display, current[:], expected[:])
 		}
 		return nil
 	}
@@ -257,7 +259,7 @@ func applyOpticalDiff(display string, l *opticalLayout, command exchange, prev *
 				return err
 			}
 			if currentDelays[0] != delays[0] || currentDelays[1] != desiredRelease {
-				return fmt.Errorf("%s 释放去抖回读 %d/%d ms，预期 %d/%d ms", display, currentDelays[0], currentDelays[1], delays[0], desiredRelease)
+				return platform.HIDVerification.Errorf("%s 释放去抖回读 %d/%d ms，预期 %d/%d ms", display, currentDelays[0], currentDelays[1], delays[0], desiredRelease)
 			}
 			return nil
 		}
@@ -273,7 +275,7 @@ func applyOpticalDiff(display string, l *opticalLayout, command exchange, prev *
 				return err
 			}
 			if currentDC[0] != desiredDC {
-				return fmt.Errorf("%s 8ms 释放下限开关回读 %d，预期 %d", display, currentDC[0], desiredDC)
+				return platform.HIDVerification.Errorf("%s 8ms 释放下限开关回读 %d，预期 %d", display, currentDC[0], desiredDC)
 			}
 			return nil
 		}

@@ -1,9 +1,9 @@
 package hub
 
 import (
-	"fmt"
 	"strings"
 
+	"mousehub/internal/platform"
 	"mousehub/internal/rapoo"
 )
 
@@ -58,7 +58,7 @@ func fillRapooProfile(p, observed Parameters, bank rapoo.ModeBank) Parameters {
 func (c Config) needsRapooDefaults(d Device) bool {
 	needRT := rapoo.SupportsRT(d.MousePID)
 	for _, profile := range c.Profiles {
-		if !rapooProfileComplete(profile.ForDevice(d), needRT) {
+		if !profile.RapooInherit[d.ID] && !rapooProfileComplete(profile.ForDevice(d), needRT) {
 			return true
 		}
 	}
@@ -75,7 +75,7 @@ func carryRapooDefaults(next, current Config) {
 		}
 		for key, baseline := range old.Settings {
 			id, ok := strings.CutPrefix(key, "rapoo:")
-			if !ok || !rapooProfileComplete(*baseline, false) {
+			if !ok || p.RapooInherit[id] || !rapooProfileComplete(*baseline, false) {
 				continue
 			}
 			d := Device{ID: id, Brand: "rapoo"}
@@ -88,36 +88,44 @@ func carryRapooDefaults(next, current Config) {
 	}
 }
 
-// Called with io and mu held. Persist all profiles from the same observation
+// Called on the private io snapshot. Persist profiles from one observation
 // before any can overwrite a firmware setting another profile still needs.
-func (e *Engine) initializeRapooProfiles(d Device) (Parameters, error) {
+func (w *engineWork) initializeRapooProfiles(d Device) (Parameters, error) {
+	e := w.engine
 	var (
 		actual Parameters
 		bank   rapoo.ModeBank
 		err    error
 	)
-	includeOptical := e.state.Config.OpticalModEnabled(d)
+	includeOptical := w.state.Config.OpticalModEnabled(d)
 	if optReader, ok := e.hw.(rapooProfileOptReader); ok {
 		actual, bank, err = optReader.ReadRapooProfileDefaultsOpt(d, includeOptical)
 	} else if reader, ok := e.hw.(rapooProfileReader); ok {
 		actual, bank, err = reader.ReadRapooProfileDefaults(d)
 	} else {
-		return Parameters{}, fmt.Errorf("需要先读取鼠标当前设置")
+		return Parameters{}, platform.HIDUnsupported.Errorf("需要先读取鼠标当前设置")
 	}
 	if err != nil {
 		return Parameters{}, err
 	}
-	next := Clone(e.state.Config)
+	if !w.current(d.ID) {
+		return Parameters{}, errSessionChanged
+	}
+	next := Clone(w.state.Config)
 	needRT := actual.RapooRT.Set
 	for i := range next.Profiles {
 		p := &next.Profiles[i]
+		if p.RapooInherit[d.ID] {
+			continue
+		}
 		if params := p.ForDevice(d); !rapooProfileComplete(params, needRT) || (actual.RapooOptical.Set && !params.RapooOptical.Set) {
 			*p.EditDevice(d) = fillRapooProfile(params, actual, bank)
 		}
 	}
 	if err := SaveConfig(e.path, next); err != nil {
-		return Parameters{}, fmt.Errorf("保存配置失败：%w", err)
+		return Parameters{}, platform.HIDInvalid.Errorf("保存配置失败：%w", err)
 	}
-	e.state.Config = next
+	w.state.Config = next
+	w.state.ConfigRevision++
 	return actual, nil
 }

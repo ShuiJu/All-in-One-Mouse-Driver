@@ -39,7 +39,7 @@ var (
 	lamzuModes = [...]tuningMode{
 		{"office", "mode:office", "办公模式", "节能扫描策略", "轻度日常使用，显著延长无线续航"},
 		{"speed", "mode:speed", "高速模式", "高频响应策略", "提升唤醒与追踪响应，平衡竞技与功耗"},
-		{"20000fps", "mode:20000fps", "20,000 FPS", "满帧传感器扫描", "持续峰值帧率采样，释放极限竞技性能"},
+		{"20000fps", "mode:20000fps", "20,000 FPS", "固定传感器帧率", "持续高速采样，耗电量较高"},
 	}
 	vaxeeModes = [...]tuningMode{
 		{"standard", "mode:standard", "标准模式", "均衡追踪 · 最高 1000 Hz", "稳定控枪反馈，适合日常与常规对局"},
@@ -220,25 +220,15 @@ func (u *nativeUI) tuningChoiceSurface(id string, x, y, w, h int, selected, enab
 }
 
 func (u *nativeUI) tuningSummary(p hub.Parameters) {
-	const y = 630
 	if u.building {
 		items := tuningSummaryText(u.brand, p)
 		if d := u.selectedDevice(); d != nil && u.config.OpticalModEnabled(*d) {
-			opt := effectiveOpticalSettings(p.RapooOptical)
+			opt := hub.EffectiveOptical(p.RapooOptical)
 			if opt.KeyScanHz > 0 {
 				items = append(items, fmt.Sprintf("扫描 %d Hz", opt.KeyScanHz))
 			}
 		}
 		u.text.tuningSummary = items
-		return
-	}
-	u.card(256, y, 996, 132, 16)
-	u.label("当前配置", 280, y+18, 948, 32, 21, uiBold, uiText, 0)
-	x := 280
-	for _, text := range u.text.tuningSummary {
-		w := u.labelWidth(text, uiSmall, 600) + 28
-		u.chip(text, x, y+70, w, 32, uiText, uiSub)
-		x += w + 10
 	}
 }
 
@@ -260,7 +250,9 @@ func tuningSummaryText(brand string, p hub.Parameters) []string {
 			}
 		}
 		sync := "移动同步 关"
-		if p.MotionSync {
+		if !p.MotionSyncSet {
+			sync = "移动同步 保持原设置"
+		} else if p.MotionSync {
 			sync = "移动同步 开"
 		}
 		return []string{modeName, hz, sync, "休眠 " + rapooSleepShortText(p.Sleep)}
@@ -317,7 +309,7 @@ func (u *nativeUI) viewParameters() {
 			}
 			u.text.sleepDuration = "已关闭"
 			if p.Sleep != 0 {
-				u.text.sleepDuration = fmt.Sprintf("当前：%d 秒", p.Sleep)
+				u.text.sleepDuration = fmt.Sprintf("草稿：%d 秒", p.Sleep)
 			}
 		}
 		u.chip(u.text.sleepDuration, 1090, 108, 138, 28, uiAccentHover, uiSelectedBG)
@@ -336,7 +328,6 @@ func (u *nativeUI) tuningMotionSync(on bool) {
 	}
 	u.card(256, y, w, h, 16)
 	u.label("移动同步", 280, y+18, 90, 32, 21, uiBold, uiText, 0)
-	u.label("Motion Sync", 378, y+20, 132, 30, 13, 600, uiAccentHover, 0)
 	u.label("对齐传感器采样与回报脉冲，提升微调与跟枪平滑度", 280, y+55, descriptionW, 24, 13, 400, uiMuted, 0)
 	if u.building {
 		if !u.busy {

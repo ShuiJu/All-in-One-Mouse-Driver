@@ -3,7 +3,9 @@ package main
 import (
 	"context"
 	"fmt"
+	"log"
 	"os"
+	"sync"
 
 	"mousehub/internal/updater"
 )
@@ -23,12 +25,12 @@ const (
 )
 
 type uiUpdateNotice struct {
-	phase   updatePhase
-	info    *updater.ReleaseInfo
-	done    int64
-	total   int64
-	message string
-	launch  bool
+	phase       updatePhase
+	info        *updater.ReleaseInfo
+	done        int64
+	total       int64
+	message     string
+	exe, staged string
 }
 
 type uiUpdateState struct {
@@ -36,8 +38,10 @@ type uiUpdateState struct {
 	latest      *updater.ReleaseInfo
 	statusText  string
 	checkedOnce bool
-	dataArg     string
-	notices     chan uiUpdateNotice
+	task        *uiUpdateTask
+	client      updater.Client
+	workers     sync.WaitGroup
+	handoff     bool
 }
 
 type uiUpdateSceneText struct {
@@ -53,39 +57,79 @@ func (u *nativeUI) updateAvailable() bool {
 	return u.upd.latest != nil && (u.upd.phase == updateAvailable || u.upd.phase == updateDownloading || u.upd.phase == updateInstalling)
 }
 
-func (u *nativeUI) sendUpdateNotice(n uiUpdateNotice) {
-	if u.upd.notices == nil {
-		return
-	}
-	if n.phase == updateDownloading {
-		// Drop stale progress updates instead of blocking the worker goroutine.
-		select {
-		case u.upd.notices <- n:
-		default:
-			return
+// Each request owns its mailbox. A delayed window message can only drain
+// the current request, and a terminal result supersedes any unread progress.
+type uiUpdateTask struct {
+	ctx     context.Context
+	cancel  context.CancelFunc
+	hwnd    uintptr
+	mu      sync.Mutex
+	pending uiUpdateNotice
+}
+
+func (n uiUpdateNotice) discard() {
+	if n.staged != "" {
+		if err := os.Remove(n.staged); err != nil && !os.IsNotExist(err) {
+			log.Printf("Remove staged update: %v", err)
 		}
-	} else {
-		select {
-		case u.upd.notices <- n:
-		default:
-			select {
-			case <-u.upd.notices:
-			default:
-			}
-			u.upd.notices <- n
-		}
-	}
-	if u.hwnd != 0 {
-		winPost.Call(u.hwnd, appUpdateNotice, 0, 0)
 	}
 }
 
-func (u *nativeUI) maybeAutoCheckUpdate() {
-	if qaMode || !u.visible || u.upd.checkedOnce {
+func (t *uiUpdateTask) send(n uiUpdateNotice) {
+	t.mu.Lock()
+	if t.ctx.Err() != nil {
+		t.mu.Unlock()
+		n.discard()
 		return
 	}
-	switch u.upd.phase {
-	case updateChecking, updateDownloading, updateInstalling:
+	post := t.pending.phase == updateIdle
+	t.pending = n
+	t.mu.Unlock()
+	if post && t.hwnd != 0 {
+		winPost.Call(t.hwnd, appUpdateNotice, 0, 0)
+	}
+}
+
+func (t *uiUpdateTask) take() uiUpdateNotice {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	n := t.pending
+	t.pending = uiUpdateNotice{}
+	return n
+}
+
+func (u *nativeUI) beginUpdate(phase updatePhase, status string) *uiUpdateTask {
+	ctx, cancel := context.WithCancel(context.Background())
+	task := &uiUpdateTask{ctx: ctx, cancel: cancel, hwnd: u.hwnd}
+	u.upd.task, u.upd.phase, u.upd.statusText = task, phase, status
+	u.upd.workers.Add(1)
+	u.layout()
+	return task
+}
+
+func (u *nativeUI) cancelUpdate() {
+	t := u.upd.task
+	if t == nil {
+		return
+	}
+	u.upd.task = nil
+	t.cancel()
+	// Either this drains the staged file or the canceled sender removes it.
+	t.take().discard()
+	u.upd.statusText = ""
+	u.upd.phase = updateIdle
+	if u.upd.latest != nil {
+		u.upd.phase = updateAvailable
+	}
+}
+
+func (u *nativeUI) stopUpdates() {
+	u.foregroundActive = false
+	u.cancelUpdate()
+}
+
+func (u *nativeUI) maybeAutoCheckUpdate() {
+	if qaMode || !u.visible || !u.foregroundActive || u.upd.checkedOnce {
 		return
 	}
 	u.startCheckUpdate()
@@ -98,24 +142,21 @@ func (u *nativeUI) startCheckUpdate() {
 		u.layout()
 		return
 	}
-	switch u.upd.phase {
-	case updateChecking, updateDownloading, updateInstalling:
+	if !u.visible || !u.foregroundActive || u.upd.task != nil || u.upd.phase == updateInstalling {
 		return
 	}
 	u.upd.checkedOnce = true
-	u.upd.phase = updateChecking
-	u.upd.statusText = "正在检查更新…"
-	u.layout()
-
+	task := u.beginUpdate(updateChecking, "正在检查更新…")
 	go func() {
-		info, hasUpdate, err := (&updater.Client{}).CheckLatest(context.Background(), appVersion)
+		defer u.upd.workers.Done()
+		info, hasUpdate, err := u.upd.client.CheckLatest(task.ctx, appVersion)
 		switch {
 		case err != nil:
-			u.sendUpdateNotice(uiUpdateNotice{phase: updateError, message: err.Error()})
+			task.send(uiUpdateNotice{phase: updateError, message: err.Error()})
 		case hasUpdate && info != nil:
-			u.sendUpdateNotice(uiUpdateNotice{phase: updateAvailable, info: info})
+			task.send(uiUpdateNotice{phase: updateAvailable, info: info})
 		default:
-			u.sendUpdateNotice(uiUpdateNotice{phase: updateUpToDate})
+			task.send(uiUpdateNotice{phase: updateUpToDate})
 		}
 	}()
 }
@@ -134,7 +175,7 @@ func (u *nativeUI) startInstallUpdate() {
 		u.layout()
 		return
 	}
-	if u.upd.latest == nil || u.upd.phase == updateDownloading || u.upd.phase == updateInstalling || u.busy {
+	if !u.visible || !u.foregroundActive || u.upd.latest == nil || u.upd.phase != updateAvailable || u.busy {
 		return
 	}
 	if u.dirty {
@@ -142,93 +183,86 @@ func (u *nativeUI) startInstallUpdate() {
 		return
 	}
 	info := *u.upd.latest
-	dataArg := u.upd.dataArg
-	u.upd.phase = updateDownloading
-	u.upd.statusText = fmt.Sprintf("正在下载 %s…", info.Tag)
-	u.layout()
-
+	task := u.beginUpdate(updateDownloading, fmt.Sprintf("正在下载 %s…", info.Tag))
 	go func() {
+		defer u.upd.workers.Done()
 		exe, err := os.Executable()
 		if err != nil {
-			u.sendUpdateNotice(uiUpdateNotice{phase: updateError, message: "无法定位当前程序：" + err.Error()})
+			task.send(uiUpdateNotice{phase: updateError, message: "无法定位当前程序：" + err.Error()})
 			return
 		}
-		staged, err := updater.DownloadAndStage(context.Background(), &updater.Client{}, info, exe, func(done, total int64) {
-			u.sendUpdateNotice(uiUpdateNotice{phase: updateDownloading, done: done, total: total})
+		staged, err := updater.DownloadAndStage(task.ctx, &u.upd.client, info, exe, func(done, total int64) {
+			task.send(uiUpdateNotice{phase: updateDownloading, done: done, total: total})
 		})
 		if err != nil {
-			u.sendUpdateNotice(uiUpdateNotice{phase: updateError, message: err.Error()})
+			task.send(uiUpdateNotice{phase: updateError, message: err.Error()})
 			return
 		}
-		u.sendUpdateNotice(uiUpdateNotice{phase: updateInstalling, message: "正在校验并替换…"})
-		var extraArgs []string
-		if dataArg != "" {
-			extraArgs = []string{"--data", dataArg}
-		}
-		if err := updater.ReplaceAndLaunch(exe, staged, extraArgs); err != nil {
-			_ = os.Remove(staged)
-			u.sendUpdateNotice(uiUpdateNotice{phase: updateError, message: err.Error()})
-			return
-		}
-		u.sendUpdateNotice(uiUpdateNotice{phase: updateInstalling, launch: true, message: "正在重启新版本…"})
+		task.send(uiUpdateNotice{phase: updateInstalling, exe: exe, staged: staged})
 	}()
 }
 
 func (u *nativeUI) onUpdateNotice() {
-	if u.upd.notices == nil {
+	task := u.upd.task
+	if task == nil {
 		return
 	}
-	shouldLaunch := false
-	for {
-		select {
-		case n := <-u.upd.notices:
-			switch n.phase {
-			case updateAvailable:
-				u.upd.phase = updateAvailable
-				u.upd.latest = n.info
-				u.upd.statusText = fmt.Sprintf("发现新版本 %s", n.info.Tag)
-			case updateUpToDate:
-				u.upd.phase = updateUpToDate
-				u.upd.latest = nil
-				u.upd.statusText = "已是最新版本"
-			case updateDownloading:
-				if u.upd.phase != updateInstalling {
-					u.upd.phase = updateDownloading
-					tag := ""
-					if u.upd.latest != nil {
-						tag = u.upd.latest.Tag
-					}
-					if n.total > 0 {
-						pct := min(int64(100), n.done*100/n.total)
-						u.upd.statusText = fmt.Sprintf("正在下载 %s (%d%%)…", tag, pct)
-					} else {
-						u.upd.statusText = fmt.Sprintf("正在下载 %s…", tag)
-					}
-				}
-			case updateInstalling:
-				u.upd.phase = updateInstalling
-				u.upd.statusText = n.message
-				if n.launch {
-					shouldLaunch = true
-				}
-			case updateError:
-				u.upd.phase = updateError
-				u.upd.statusText = n.message
-				if u.upd.statusText == "" {
-					u.upd.statusText = "检查更新失败"
-				}
-			}
-		default:
-			if shouldLaunch {
-				u.quit()
-				return
-			}
-			if u.visible {
-				u.layout()
-			}
-			return
-		}
+	if !u.visible || !u.foregroundActive {
+		u.cancelUpdate()
+		return
 	}
+	n := task.take()
+	if n.phase == updateIdle {
+		return
+	}
+	if n.phase != updateDownloading {
+		task.cancel()
+		u.upd.task = nil
+	}
+	switch n.phase {
+	case updateAvailable:
+		u.upd.phase, u.upd.latest = updateAvailable, n.info
+		u.upd.statusText = fmt.Sprintf("发现新版本 %s", n.info.Tag)
+	case updateUpToDate:
+		u.upd.phase, u.upd.latest = updateUpToDate, nil
+		u.upd.statusText = "已是最新版本"
+	case updateDownloading:
+		if n.total > 0 {
+			pct := min(int64(100), n.done*100/n.total)
+			u.upd.statusText = fmt.Sprintf("正在下载 %s (%d%%)…", u.upd.latest.Tag, pct)
+		}
+	case updateInstalling:
+		u.installUpdate(n, updater.ReplaceAndLaunch)
+		return
+	case updateError:
+		u.upd.phase, u.upd.statusText = updateError, n.message
+	}
+	u.layout()
+}
+
+// Commit on the UI thread. Edits or work may have started during download.
+func (u *nativeUI) installUpdate(n uiUpdateNotice, replace func(string, string, []string) error) {
+	if u.busy || u.dirty {
+		n.discard()
+		u.upd.phase = updateAvailable
+		u.fail(fmt.Errorf("请先完成操作并保存或重置更改后再更新"))
+		u.layout()
+		return
+	}
+	// Reuse the config lock for native EDITs, shortcuts and hit targets.
+	u.upd.phase, u.upd.statusText = updateInstalling, "正在替换…"
+	u.busy = true
+	u.layout()
+	if err := replace(n.exe, n.staged, []string{"--data", u.data}); err != nil {
+		n.discard()
+		log.Printf("Install update: %v", err)
+		u.busy = false
+		u.upd.phase, u.upd.statusText = updateError, err.Error()
+		u.layout()
+		return
+	}
+	u.upd.handoff = true
+	u.quit()
 }
 
 func (u *nativeUI) refreshUpdateSceneText() {

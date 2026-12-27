@@ -15,11 +15,12 @@ type uiDeviceSceneText struct {
 	storedDeviceName              string
 	homeSummary                   [3]string
 	devices                       [devicesPerPage]uiDeviceText
-	overviewDetails               [4]uiDeviceDetail
+	hardware                      uiHardwareText
+	resolution                    uiResolutionText
+	model                         string
 }
 
 type uiDeviceText struct{ id, name, subtitle, battery string }
-type uiDeviceDetail struct{ label, value string }
 
 func deviceBrandVisual(brand string) (string, uint32) {
 	switch brand {
@@ -82,7 +83,7 @@ func deviceOnline(d *hub.Device) bool {
 		return false
 	}
 	switch d.IdentityStatus {
-	case hub.IdentityCached, hub.IdentityUnavailable, hub.IdentityDisconnected:
+	case hub.IdentityCached, hub.IdentityUnavailable, hub.IdentityDisconnected, hub.IdentityInvalid:
 		return false
 	}
 	return true
@@ -91,6 +92,9 @@ func deviceOnline(d *hub.Device) bool {
 func deviceConnectionText(d *hub.Device) (string, uint32, uint32) {
 	if d == nil {
 		return "未连接", uiMuted, uiSub
+	}
+	if d.IdentityStatus == hub.IdentityInvalid {
+		return "识别失败", uiMuted, uiSub
 	}
 	if !deviceOnline(d) {
 		return "离线", uiMuted, uiSub
@@ -168,15 +172,7 @@ func (u *nativeUI) homeSummary(d *hub.Device) [3]string {
 		}
 	}
 	p := d.Applied
-	c := u.state.Config
-	if p == nil && len(c.Profiles) > 0 {
-		configured := c.Current().ForDevice(*d)
-		if c.AutoEnabled {
-			configured, _ = c.Resolve(*d, u.state.Foreground)
-		}
-		p = &configured
-	}
-	if p == nil {
+	if p == nil || u.state.Conflicts[d.Brand] {
 		return summary
 	}
 	if rapoo {
@@ -212,6 +208,8 @@ func homeDeviceSubtitle(d *hub.Device, title, activeProfile string) string {
 	switch {
 	case d == nil:
 		return "请接入受支持的无线接收器或有线鼠标"
+	case d.IdentityStatus == hub.IdentityInvalid:
+		return "设备识别失败"
 	case !deviceOnline(d) && d.Brand == "moondrop":
 		return "接收器在线 · 开启耳机电源后自动同步"
 	case !deviceOnline(d):
@@ -220,7 +218,7 @@ func homeDeviceSubtitle(d *hub.Device, title, activeProfile string) string {
 	if model := mouseIdentityText(d); model != "" && !containsModel(title, model) {
 		return "硬件型号 · " + model
 	}
-	return "当前生效 · " + activeProfile
+	return "目标配置 · " + activeProfile
 }
 
 func homeDeviceCaption(d *hub.Device, title string) string {
@@ -249,11 +247,11 @@ func (u *nativeUI) homeSummaryChips(x, y int, color uint32) {
 	if u.building {
 		return
 	}
-	for _, text := range u.text.homeSummary {
+	for i, text := range u.text.homeSummary {
 		if text == "" {
 			continue
 		}
-		w := max(56, u.labelWidth(text, uiSmall, 600)+24)
+		w := [...]int{104, 126, 114}[i]
 		u.chip(text, x, y, w, 30, color, uiSub)
 		x += w + 8
 	}
@@ -276,7 +274,7 @@ func (u *nativeUI) viewHome() {
 		if d != nil {
 			u.text.deviceTitle = u.displayName(*d)
 		}
-		u.text.homeSubtitle = homeDeviceSubtitle(d, u.text.deviceTitle, u.text.activeProfile)
+		u.text.homeSubtitle = homeDeviceSubtitle(d, u.text.deviceTitle, u.text.hardware.target)
 		u.text.homeSummary = u.homeSummary(d)
 	}
 	name := u.text.deviceTitle
@@ -297,15 +295,20 @@ func (u *nativeUI) viewHome() {
 	u.label(name, 294, 177, titleWidth, 52, titleSize, uiBold, uiText, 0)
 	u.label(u.text.homeSubtitle, 294, 232, titleWidth, 28, 13, uiNormalWeight, uiMuted, 0)
 	u.batteryCard(d, 294, 283)
-	u.label("当前配置速览", 294, 355, titleWidth, 24, 12, 600, uiMuted, 0)
-	summaryColor := uiMuted
-	if connection == "已连接" {
-		summaryColor = uiAccentHover
+	hw := &u.text.hardware
+	u.label(hw.status, 294, 355, titleWidth, 24, 13, 600, hw.color, 0)
+	if hw.differences != "" {
+		u.label(hw.differences, 294, 383, 354, 30, 14, 500, uiText, 0)
+	} else if hw.observed {
+		u.homeSummaryChips(294, 383, uiAccentHover)
 	}
-	u.homeSummaryChips(294, 383, summaryColor)
 	u.button("home.performance", u.text.homePrimary, "arrow-up-right", 294, 452, 170, 44, uiPrimary, d != nil)
 	u.button("home.advanced", "高级参数", "", 476, 452, 140, 44, uiNormal, d != nil)
+	if d != nil {
+		u.button("home.overview", "查看设备设置与生效来源", "", 294, 508, 322, 38, uiNormal, true)
+	}
 	if u.building && d != nil {
+		u.hit("home.overview", 294, 508, 322, 38, func() { u.navigate("overview") })
 		openPerf := func() { u.navigate("performance") }
 		u.hit("home.performance", 294, 452, 170, 44, openPerf)
 		u.hit("home.advanced", 476, 452, 140, 44, func() { u.navigate("parameters") })
@@ -347,6 +350,9 @@ func (u *nativeUI) viewHome() {
 		text := &u.text.devices[i-start]
 		if u.building {
 			name := u.displayName(*device)
+			if u.deviceDirty(*device) {
+				name = "● " + name
+			}
 			*text = uiDeviceText{"home.device." + deviceID, name, homeDeviceCaption(device, name), deviceBatteryText(device)}
 			u.hit(text.id, x, 650, 238, 108, func() { u.selected, u.brand = deviceID, brand; u.layout() })
 		}
@@ -367,6 +373,9 @@ func (u *nativeUI) viewHome() {
 		u.label(text.name, x+46, nameY, 184, 24, 13, 650, uiText, 0)
 		u.label(text.subtitle, x+46, 685, 184, 19, uiSmall, uiNormalWeight, uiMuted, 0)
 		status, fg, _ := deviceConnectionText(device)
+		if u.state.RefreshingID == device.ID && u.foregroundActive {
+			status, fg = "正在刷新…", uiAccentHover
+		}
 		u.dot(x+18, 729, 3, fg)
 		u.label(status, x+27, 716, 73, 26, uiSmall, 600, fg, 0)
 		u.mono(text.battery, x+103, 716, 95, 26, uiSmall, 500, uiMuted, dtRight)
@@ -409,65 +418,35 @@ func (u *nativeUI) batteryCard(d *hub.Device, x, y int) {
 }
 
 func (u *nativeUI) viewOverview() {
-	u.card(256, 88, 996, 566, 20)
 	d := u.selectedDevice()
-	brand := ""
-	if d != nil {
-		brand = d.Brand
-		if u.building {
-			u.text.storedDeviceName = u.config.DeviceNames[d.ID]
-		}
+	if d == nil {
+		return
 	}
-	brandName, color := deviceBrandVisual(brand)
-	connection, fg, bg := deviceConnectionText(d)
-	u.grad(278, 110, 952, 190, 14, uiSub, uiCard)
-	u.deviceVisual(d, 790, 110, 428, 190)
-	u.chip(brandName, 304, 128, 138, 26, color, uiInputBG)
-	u.connectionChip(connection, 452, 128, fg, bg)
-	u.label(u.text.deviceTitle, 304, 163, 478, 45, 28, uiBold, uiText, 0)
-	u.batteryCard(d, 304, 220)
-
-	u.label("自定义名称", 294, 322, 136, 42, uiBody, 600, uiText, 0)
-	u.input("deviceName", u.text.storedDeviceName, 444, 322, 770, 42, d != nil)
-	u.label("留空则显示设备默认型号名称", 444, 368, 770, 26, uiSmall, uiNormalWeight, uiMuted, 0)
 	if u.building {
-		id, status := "—", connection
-		if d != nil {
-			if d.IdentityCode != "" {
-				id = d.IdentityCode
-			} else if d.ID != "" {
-				id = d.ID // Already a short hash-derived key, not the HID path.
-			}
-			if d.Status != "" {
-				status = d.Status
-			}
-		}
-		model := mouseIdentityText(d)
-		if brand == "moondrop" {
-			model = d.MouseModel
-			if model == "" {
-				model = d.Name
+		u.text.storedDeviceName = u.config.DeviceNames[d.ID]
+		u.text.model = mouseIdentityText(d)
+		if d.Brand == "moondrop" {
+			u.text.model = d.Name
+			if d.MouseModel != "" {
+				u.text.model = d.MouseModel
 			}
 			if d.Firmware != "" {
-				model += " · 固件 v" + d.Firmware
+				u.text.model += " · 固件 v" + d.Firmware
 			}
 		}
-		u.text.overviewDetails = [4]uiDeviceDetail{
-			{"硬件型号", model},
-			{"硬件标识", id},
-			{"生效配置", u.text.activeProfile},
-			{"运行状态", status},
-		}
+		u.text.homeSummary = u.homeSummary(d)
 	}
-	for i, row := range u.text.overviewDetails {
-		const rowHeight = 54
-		y := 414 + i*rowHeight
-		u.line(294, y, 1214, y, 1, uiDivider)
-		u.label(row.label, 294, y+1, 136, rowHeight-1, uiBody, uiNormalWeight, uiMuted, 0)
-		if i == 1 {
-			u.mono(row.value, 444, y+1, 770, rowHeight-1, uiBody, 600, uiText, 0)
-		} else {
-			u.label(row.value, 444, y+1, 770, rowHeight-1, uiBody, 600, uiText, 0)
-		}
-	}
+	u.card(256, 86, 996, 208, 18)
+	brand, color := deviceBrandVisual(d.Brand)
+	connection, fg, bg := deviceConnectionText(d)
+	u.deviceVisual(d, 888, 94, 340, 192)
+	u.chip(brand, 280, 108, 138, 26, color, uiSub)
+	u.connectionChip(connection, 428, 108, fg, bg)
+	u.label(u.text.deviceTitle, 280, 139, 340, 42, 25, uiBold, uiText, 0)
+	u.batteryCard(d, 636, 113)
+	u.label(u.text.model, 280, 180, 592, 24, 13, 500, uiMuted, 0)
+	u.label("自定义名称", 280, 222, 102, 42, uiBody, 600, uiText, 0)
+	u.input("deviceName", u.text.storedDeviceName, 390, 222, 482, 42, !u.busy)
+	u.hardwareCard(d)
+	u.resolutionCard(d)
 }

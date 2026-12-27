@@ -1,6 +1,8 @@
 package rapoo
 
-import "fmt"
+import (
+	"mousehub/internal/platform"
+)
 
 // RTSettings is the VT2 RT rapid-trigger and tactile/sound configuration.
 // Set distinguishes an observed or explicitly configured page from legacy
@@ -35,7 +37,7 @@ func (r RTSettings) IsZero() bool { return !r.Set }
 
 func checkLevel(name string, value, minValue, maxValue int) error {
 	if value < minValue || value > maxValue {
-		return fmt.Errorf("%s须为 %d–%d", name, minValue, maxValue)
+		return platform.HIDInvalid.Errorf("%s须为 %d–%d", name, minValue, maxValue)
 	}
 	return nil
 }
@@ -101,19 +103,19 @@ func readRT(display string, l *rtLayout, command exchange) (RTSettings, error) {
 			return RTSettings{}, err
 		}
 		if data[0] > 1 {
-			return RTSettings{}, fmt.Errorf("%s 返回未知 RT 开关 0x%02X", display, data[0])
+			return RTSettings{}, platform.HIDProtocol.Errorf("%s 返回未知 RT 开关 0x%02X", display, data[0])
 		}
 		*item.value = data[0] == 1
 	}
 	if err := r.Validate(); err != nil {
-		return RTSettings{}, fmt.Errorf("%s 返回无效按键触发设置：%w", display, err)
+		return RTSettings{}, platform.HIDProtocol.Errorf("%s 返回无效按键触发设置：%w", display, err)
 	}
 	return r, nil
 }
 
 func applyRTDiff(display string, l *rtLayout, command exchange, prev *RTSettings, r RTSettings) error {
 	if err := r.Validate(); err != nil {
-		return fmt.Errorf("%s %w", display, err)
+		return platform.HIDInvalid.Errorf("%s %w", display, err)
 	}
 	hasPrev := prev != nil && prev.Set
 	if hasPrev && *prev == r {

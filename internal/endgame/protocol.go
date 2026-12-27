@@ -2,6 +2,7 @@ package endgame
 
 import (
 	"fmt"
+	"mousehub/internal/platform"
 	"time"
 )
 
@@ -17,16 +18,16 @@ func (s Settings) Validate() error {
 	switch s.Poll {
 	case 125, 1000, 2000, 4000:
 	default:
-		return fmt.Errorf("OP1w 4K v2 不支持 %d Hz", s.Poll)
+		return platform.HIDInvalid.Errorf("OP1w 4K v2 不支持 %d Hz", s.Poll)
 	}
 	if (s.LOD < 7 || s.LOD > 17) && s.LOD != 20 {
-		return fmt.Errorf("OP1w 4K v2 LOD 无效")
+		return platform.HIDInvalid.Errorf("OP1w 4K v2 LOD 无效")
 	}
 	if s.PowerSaving < 0 || s.PowerSaving > 120 || s.DeepSleep < 0 || s.DeepSleep > 120 {
-		return fmt.Errorf("省电和深度休眠须为 0–120 分钟")
+		return platform.HIDInvalid.Errorf("省电和深度休眠须为 0–120 分钟")
 	}
 	if s.Poll != 1000 && s.PowerSaving != 0 {
-		return fmt.Errorf("OP1w 4K v2 省电模式仅支持 1000 Hz")
+		return platform.HIDInvalid.Errorf("OP1w 4K v2 省电模式仅支持 1000 Hz")
 	}
 	return nil
 }
@@ -49,6 +50,17 @@ func deviceProtocol(d DeviceInfo, t featureTransport, pause func(time.Duration))
 
 type commandStatusError struct{ command, status byte }
 
+func (e commandStatusError) HIDKind() platform.HIDErrorKind {
+	switch e.status {
+	case 3:
+		return platform.HIDTimeout
+	case 8:
+		return platform.HIDTransport
+	default:
+		return platform.HIDProtocol
+	}
+}
+
 func (e commandStatusError) Error() string {
 	return fmt.Sprintf("OP1w 4K v2 命令 %02x 失败，状态 %02x", e.command, e.status)
 }
@@ -70,7 +82,7 @@ func exchange(t featureTransport, command []byte, id byte, length int, delay tim
 		// the returned ID to equal the requested ID; allow that observed form.
 		validID := len(b) > 0 && (b[0] == id || (id == 0xa0 && b[0] == 0xa1))
 		if len(b) != length || !validID {
-			return nil, fmt.Errorf("OP1w 4K v2 回复长度或报告编号无效: 命令 %02x，报告 %02x，长度 %d，回复 %x", command[1], id, len(b), b[:min(len(b), 16)])
+			return nil, platform.HIDProtocol.Errorf("OP1w 4K v2 回复长度或报告编号无效: 命令 %02x，报告 %02x，长度 %d，回复 %x", command[1], id, len(b), b[:min(len(b), 16)])
 		}
 		if b[1] == 1 {
 			return b, nil
@@ -164,7 +176,7 @@ func (p protocol) readBattery() (int, error) {
 	}
 	percent, _, ok := decodeBattery(b)
 	if !ok {
-		return 0, fmt.Errorf("OP1w 4K v2 电量回复无效: %d", b[0x10])
+		return 0, platform.HIDProtocol.Errorf("OP1w 4K v2 电量回复无效: %d", b[0x10])
 	}
 	return percent, nil
 }
@@ -174,7 +186,7 @@ func timerValue(b byte) (int, error) {
 		return 0, nil
 	}
 	if b == 0 || b > 120 {
-		return 0, fmt.Errorf("OP1w 4K v2 休眠时间回复无效: %02x", b)
+		return 0, platform.HIDProtocol.Errorf("OP1w 4K v2 休眠时间回复无效: %02x", b)
 	}
 	return int(b), nil
 }
@@ -182,20 +194,20 @@ func timerValue(b byte) (int, error) {
 func decodeSettings(raw []byte) (Settings, error) {
 	s := Settings{}
 	if len(raw) != 0x400 {
-		return s, fmt.Errorf("OP1w 4K v2 配置回复长度无效")
+		return s, platform.HIDProtocol.Errorf("OP1w 4K v2 配置回复长度无效")
 	}
 	s.GlassMode = raw[0x6f] == 1
 	if raw[0x6f] > 1 {
-		return s, fmt.Errorf("未知的 OP1w 4K v2 Glass Mode")
+		return s, platform.HIDProtocol.Errorf("未知的 OP1w 4K v2 Glass Mode")
 	}
 	s.LOD = int(raw[9]) + 7
 	if s.GlassMode {
 		if raw[9] != 1 && raw[9] != 2 {
-			return s, fmt.Errorf("无效 Glass Mode LOD 回复")
+			return s, platform.HIDProtocol.Errorf("无效 Glass Mode LOD 回复")
 		}
 		s.LOD = int(raw[9]) * 10
 	} else if raw[9] > 10 {
-		return s, fmt.Errorf("未知的 OP1w 4K v2 LOD")
+		return s, platform.HIDProtocol.Errorf("未知的 OP1w 4K v2 LOD")
 	}
 	switch raw[5] {
 	case 0, 0x80:
@@ -207,10 +219,10 @@ func decodeSettings(raw []byte) (Settings, error) {
 	case 0x40:
 		s.Poll = 125
 	default:
-		return s, fmt.Errorf("未知的 OP1w 4K v2 回报率: %02x", raw[5])
+		return s, platform.HIDProtocol.Errorf("未知的 OP1w 4K v2 回报率: %02x", raw[5])
 	}
 	if raw[0x0c] > 1 {
-		return s, fmt.Errorf("未知的 OP1w 4K v2 Motion Sync")
+		return s, platform.HIDProtocol.Errorf("未知的 OP1w 4K v2 Motion Sync")
 	}
 	s.MotionSync = raw[0x0c] == 1
 	s.ForceMaxFPS = raw[6]&0x40 != 0
@@ -236,6 +248,12 @@ func encodeTimer(minutes int, old byte) byte {
 	return n | 0x80
 }
 
+// Moving the mouse cannot make these settings valid for its glass mode.
+var (
+	ErrGlassLOD      = platform.HIDUnsupported.Errorf("当前 Glass Mode 的 LOD 仅支持 1.0 / 2.0 mm")
+	ErrGlassRequired = platform.HIDUnsupported.Errorf("2.0 mm LOD 需要设备当前已开启 Glass Mode")
+)
+
 func buildReports(raw []byte, want Settings) (sensor, performance []byte, err error) {
 	if err = want.Validate(); err != nil {
 		return nil, nil, err
@@ -246,12 +264,12 @@ func buildReports(raw []byte, want Settings) (sensor, performance []byte, err er
 	next := append([]byte(nil), raw...)
 	if raw[0x6f] == 1 {
 		if want.LOD != 10 && want.LOD != 20 {
-			return nil, nil, fmt.Errorf("当前 Glass Mode 的 LOD 仅支持 1.0 / 2.0 mm")
+			return nil, nil, ErrGlassLOD
 		}
 		next[9] = byte(want.LOD / 10)
 	} else {
 		if want.LOD == 20 {
-			return nil, nil, fmt.Errorf("2.0 mm LOD 需要设备当前已开启 Glass Mode")
+			return nil, nil, ErrGlassRequired
 		}
 		next[9] = byte(want.LOD - 7)
 	}
@@ -336,7 +354,7 @@ func (p protocol) applySettings(want Settings) error {
 	// Glass Mode is read-only and excluded from the requested controls.
 	got.GlassMode = want.GlassMode
 	if got != want {
-		return fmt.Errorf("OP1w 4K v2 设置读回不一致: 期望 %+v，实际 %+v", want, got)
+		return platform.HIDVerification.Errorf("OP1w 4K v2 设置读回不一致: 期望 %+v，实际 %+v", want, got)
 	}
 	return nil
 }

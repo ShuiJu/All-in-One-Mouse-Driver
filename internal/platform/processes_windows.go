@@ -7,21 +7,32 @@ import (
 )
 
 func LegacyProcesses() map[string]bool {
-	result := map[string]bool{}
 	snap, err := syscall.CreateToolhelp32Snapshot(syscall.TH32CS_SNAPPROCESS, 0)
 	if err != nil {
-		return map[string]bool{"lamzu": true, "vaxee": true, "endgame": true, "rapoo": true}
+		return blockedTools()
 	}
 	defer syscall.CloseHandle(snap)
+	return scanProcesses(snap, syscall.Process32First, syscall.Process32Next)
+}
+
+func blockedTools() map[string]bool {
+	return map[string]bool{"lamzu": true, "vaxee": true, "endgame": true, "rapoo": true}
+}
+
+func scanProcesses(snap syscall.Handle, first, next func(syscall.Handle, *syscall.ProcessEntry32) error) map[string]bool {
+	result := map[string]bool{}
 	var p syscall.ProcessEntry32
 	p.Size = uint32(unsafe.Sizeof(p))
-	err = syscall.Process32First(snap, &p)
+	err := first(snap, &p)
 	for err == nil {
 		name := syscall.UTF16ToString(p.ExeFile[:])
 		if brand := legacyProcessBrand(name); brand != "" {
 			result[brand] = true
 		}
-		err = syscall.Process32Next(snap, &p)
+		err = next(snap, &p)
+	}
+	if err != syscall.ERROR_NO_MORE_FILES {
+		return blockedTools()
 	}
 	return result
 }

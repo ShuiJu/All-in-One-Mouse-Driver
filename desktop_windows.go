@@ -2,8 +2,10 @@ package main
 
 import (
 	"fmt"
-
+	"mousehub/internal/hub"
+	"mousehub/internal/platform"
 	"syscall"
+	"time"
 	"unicode/utf16"
 	"unsafe"
 )
@@ -20,11 +22,13 @@ type rawInputDevice struct {
 }
 
 const (
-	wmInput        = 0x00ff
-	rawInputSink   = 0x00000100
-	rawInputRemove = 0x00000001
-	rawMousePage   = 0x01
-	rawMouseUsage  = 0x02
+	wmInput             = 0x00ff
+	wmInputDeviceChange = 0x00fe
+	rawInputDevNotify   = 0x00002000
+	rawInputSink        = 0x00000100
+	rawInputRemove      = 0x00000001
+	rawMousePage        = 0x01
+	rawMouseUsage       = 0x02
 )
 
 // setRecoveryMouseInput subscribes to mouse activity only while the engine
@@ -32,7 +36,7 @@ const (
 func setRecoveryMouseInput(hwnd uintptr, enabled bool) error {
 	device := rawInputDevice{UsagePage: rawMousePage, Usage: rawMouseUsage}
 	if enabled {
-		device.Flags = rawInputSink
+		device.Flags = rawInputSink | rawInputDevNotify
 		device.Target = hwnd
 	} else {
 		device.Flags = rawInputRemove
@@ -56,45 +60,103 @@ type rawInputHeader struct {
 }
 
 const (
-	ridInput       = 0x10000003
+	ridHeader      = 0x10000005
 	ridiDeviceName = 0x20000007
 )
 
 // Raw Input APIs return (UINT)-1 on failure, not a pointer-width value.
 func rawInputUINTFailed(result uintptr) bool { return uint32(result) == ^uint32(0) }
 
-func rawInputDevicePath(raw uintptr) string {
+var getRawInputData = user32.NewProc("GetRawInputData")
+var getRawInputDeviceInfo = user32.NewProc("GetRawInputDeviceInfoW")
+
+// WM_INPUT is dispatched on the UI thread. Reuse fixed, aligned header
+// storage and leave the report payload in Windows.
+type rawInputReader struct {
+	header rawInputHeader
+	size   uint32
+}
+
+func (r *rawInputReader) mouseHandle(raw uintptr) uintptr {
 	if raw == 0 {
-		return ""
+		return 0
 	}
-	getData := user32.NewProc("GetRawInputData")
-	headerSize := uint32(unsafe.Sizeof(rawInputHeader{}))
-	size := uint32(0)
-	r, _, _ := getData.Call(raw, ridInput, 0, uintptr(unsafe.Pointer(&size)), uintptr(headerSize))
-	if rawInputUINTFailed(r) || size < headerSize {
-		return ""
+	const bytes = unsafe.Sizeof(rawInputHeader{})
+	r.size = uint32(bytes)
+	n, _, _ := syscall.SyscallN(getRawInputData.Addr(), raw, ridHeader,
+		uintptr(unsafe.Pointer(&r.header)), uintptr(unsafe.Pointer(&r.size)), bytes)
+	if n != bytes || r.header.Type != 0 {
+		return 0
 	}
-	data := make([]byte, size)
-	r, _, _ = getData.Call(raw, ridInput, uintptr(unsafe.Pointer(&data[0])), uintptr(unsafe.Pointer(&size)), uintptr(headerSize))
-	if rawInputUINTFailed(r) {
-		return ""
-	}
-	header := (*rawInputHeader)(unsafe.Pointer(&data[0]))
-	if header.Device == 0 {
-		return ""
-	}
-	getInfo := user32.NewProc("GetRawInputDeviceInfoW")
+	return r.header.Device
+}
+
+func rawInputDevicePath(device uintptr) string {
 	nameSize := uint32(0)
-	r, _, _ = getInfo.Call(header.Device, ridiDeviceName, 0, uintptr(unsafe.Pointer(&nameSize)))
+	r, _, _ := getRawInputDeviceInfo.Call(device, ridiDeviceName, 0, uintptr(unsafe.Pointer(&nameSize)))
 	if rawInputUINTFailed(r) || nameSize == 0 {
 		return ""
 	}
 	name := make([]uint16, nameSize+1)
-	r, _, _ = getInfo.Call(header.Device, ridiDeviceName, uintptr(unsafe.Pointer(&name[0])), uintptr(unsafe.Pointer(&nameSize)))
+	r, _, _ = getRawInputDeviceInfo.Call(device, ridiDeviceName, uintptr(unsafe.Pointer(&name[0])), uintptr(unsafe.Pointer(&nameSize)))
 	if rawInputUINTFailed(r) {
 		return ""
 	}
 	return syscall.UTF16ToString(name)
+}
+
+type rawMouseMatch struct {
+	path, containerID, receiver string
+	nonMatching                 bool
+}
+
+type recoveryInputCache struct {
+	generation uint64
+	handles    map[uintptr]rawMouseMatch
+	next       map[string]time.Time
+}
+
+func resolveRawMouse(handle uintptr) (string, string) {
+	path := rawInputDevicePath(handle)
+	return path, platform.InterfaceContainerID(path)
+}
+
+type mouseRecovery interface {
+	NeedsRecovery() bool
+	RecoveryGeneration() uint64
+	ResolveRecovery(path, containerID string) (string, bool)
+	NotifyRecovery(id string, generation uint64) bool
+}
+
+func (c *recoveryInputCache) activity(e mouseRecovery, handle uintptr, resolve func(uintptr) (string, string)) bool {
+	if !e.NeedsRecovery() {
+		*c = recoveryInputCache{}
+		return false
+	}
+	if handle == 0 {
+		return false
+	}
+	gen := e.RecoveryGeneration()
+	if c.generation != gen || c.handles == nil {
+		*c = recoveryInputCache{gen, make(map[uintptr]rawMouseMatch), make(map[string]time.Time)}
+	}
+	match, found := c.handles[handle]
+	if !found {
+		match.path, match.containerID = resolve(handle)
+		match.receiver, found = e.ResolveRecovery(match.path, match.containerID)
+		match.nonMatching = !found
+		c.handles[handle] = match
+	}
+	// Most 8 kHz packets end here, without a clock read or an engine lock.
+	if match.nonMatching {
+		return false
+	}
+	now := time.Now()
+	if now.Before(c.next[match.receiver]) {
+		return false
+	}
+	c.next[match.receiver] = now.Add(hub.RecoveryActivityCooldown)
+	return e.NotifyRecovery(match.receiver, gen)
 }
 
 func utf(s string) *uint16 { p, _ := syscall.UTF16PtrFromString(s); return p }
@@ -114,14 +176,24 @@ func singleInstance() syscall.Handle {
 		message("无法创建应用实例：" + err.Error())
 		return 0
 	}
-	if err == syscall.Errno(183) {
-		hwnd, _, _ := user32.NewProc("FindWindowW").Call(uintptr(unsafe.Pointer(utf(windowClassName()))), 0)
-		if hwnd != 0 {
-			user32.NewProc("PostMessageW").Call(hwnd, appShow, 0, 0)
-			syscall.CloseHandle(syscall.Handle(h))
-			return 0
+	if err == syscall.ERROR_ALREADY_EXISTS {
+		// The first process can still be loading configuration or creating
+		// its window. A missing HWND never grants controller ownership.
+		syscall.CloseHandle(syscall.Handle(h))
+		find := user32.NewProc("FindWindowW")
+		class := utf(windowClassName())
+		for attempt := range 41 {
+			if attempt != 0 {
+				time.Sleep(50 * time.Millisecond)
+			}
+			hwnd, _, _ := find.Call(uintptr(unsafe.Pointer(class)), 0)
+			if hwnd != 0 {
+				if ok, _, _ := winPost.Call(hwnd, appShow, 0, 0); ok != 0 {
+					break
+				}
+			}
 		}
-		// Mutex exists but no window: treat as abandoned peer and continue as the live instance.
+		return 0
 	}
 	return syscall.Handle(h)
 }

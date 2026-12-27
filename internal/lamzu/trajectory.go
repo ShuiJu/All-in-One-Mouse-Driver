@@ -1,8 +1,8 @@
 package lamzu
 
 import (
-	"errors"
 	"fmt"
+	"mousehub/internal/platform"
 )
 
 // TrajectoryMode is the shared runtime timing policy exposed by LAMZU TR/v1 firmware.
@@ -13,7 +13,7 @@ const (
 	TrajStable TrajectoryMode = 1
 )
 
-var ErrTrajectoryUnsupported = errors.New("LAMZU trajectory requires firmware with TR protocol version 1")
+var ErrTrajectoryUnsupported = platform.HIDUnsupported.Errorf("LAMZU trajectory requires firmware with TR protocol version 1")
 
 // ParseTrajectoryReply accepts the ten-byte response, HID padding, or ReportID 0.
 // Legacy A2/A3 replies and unmarked zero values do not establish capability.

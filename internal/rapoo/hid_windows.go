@@ -1,6 +1,7 @@
 package rapoo
 
 import (
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -14,17 +15,8 @@ import (
 
 var (
 	hid       = syscall.NewLazyDLL("hid.dll")
-	hidGUID   = hid.NewProc("HidD_GetHidGuid")
 	getInput  = hid.NewProc("HidD_GetInputReport")
-	cfg       = syscall.NewLazyDLL("cfgmgr32.dll")
-	listSize  = cfg.NewProc("CM_Get_Device_Interface_List_SizeW")
-	listPaths = cfg.NewProc("CM_Get_Device_Interface_ListW")
 	commandMu sync.Mutex
-)
-
-const (
-	bufferSmall = 0x1a // CR_BUFFER_SMALL: PnP list changed between calls
-	presentOnly = 0    // CM_GET_DEVICE_INTERFACE_LIST_PRESENT
 )
 
 type DeviceInfo struct {
@@ -33,43 +25,26 @@ type DeviceInfo struct {
 }
 
 func Enumerate() ([]DeviceInfo, error) {
-	var guid syscall.GUID
-	hidGUID.Call(uintptr(unsafe.Pointer(&guid)))
-	for range 3 {
-		var n uint32
-		r, _, _ := listSize.Call(uintptr(unsafe.Pointer(&n)), uintptr(unsafe.Pointer(&guid)), 0, presentOnly)
-		if r != 0 {
-			return nil, fmt.Errorf("CM_Get_Device_Interface_List_SizeW: CONFIGRET 0x%X", r)
-		}
-		if n <= 1 {
-			return nil, nil
-		}
-		buf := make([]uint16, n)
-		r, _, _ = listPaths.Call(uintptr(unsafe.Pointer(&guid)), 0, uintptr(unsafe.Pointer(&buf[0])), uintptr(n), presentOnly)
-		if r == bufferSmall {
-			continue
-		}
-		if r != 0 {
-			return nil, fmt.Errorf("CM_Get_Device_Interface_ListW: CONFIGRET 0x%X", r)
-		}
-		var paths []string
-		start := 0
-		for i, c := range buf {
-			if c != 0 {
-				continue
-			}
-			if i == start {
-				break
-			}
-			paths = append(paths, syscall.UTF16ToString(buf[start:i]))
-			start = i + 1
-		}
-		return enumerateInterfaces(paths), nil
+	inventory, err := platform.EnumerateHIDInventory()
+	if inventory == nil {
+		return nil, err
 	}
-	return nil, fmt.Errorf("雷柏 HID 接口列表正在变化")
+	defer inventory.Close()
+	devices := EnumerateFromInventory(inventory)
+	return devices, errors.Join(err, inventory.Err())
+}
+
+// EnumerateFromInventory preserves Rapoo's control/report collection pairing
+// while reusing the shared HID path pass.
+func EnumerateFromInventory(inventory *platform.HIDInventory) []DeviceInfo {
+	return enumerateInterfacesWith(inventory.Paths(), inventory.ContainerID)
 }
 
 func enumerateInterfaces(paths []string) []DeviceInfo {
+	return enumerateInterfacesWith(paths, nil)
+}
+
+func enumerateInterfacesWith(paths []string, containerID func(string) string) []DeviceInfo {
 	models := [...]struct {
 		pid       uint16
 		reportCol string
@@ -126,8 +101,11 @@ func enumerateInterfaces(paths []string) []DeviceInfo {
 		}
 		devices = append(devices, DeviceInfo{
 			Path: entry.control, ReportPath: entry.report,
-			ContainerID: platform.InterfaceContainerID(entry.control), PID: entry.pid,
+			PID: entry.pid,
 		})
+		if containerID != nil {
+			devices[len(devices)-1].ContainerID = containerID(entry.control)
+		}
 	}
 	sort.Slice(devices, func(i, j int) bool { return devices[i].Path < devices[j].Path })
 	return devices
@@ -144,29 +122,28 @@ func ReadBattery(d DeviceInfo) (percent int, charging *bool, err error) {
 }
 
 func ReadSettings(d DeviceInfo) (Settings, error) {
-	return readDeviceSettings(d, nil, false)
+	return ReadSettingsOpt(d, false)
 }
 
 // ReadSettingsOpt reads current settings and optionally includes VT3s optical-mod registers.
 func ReadSettingsOpt(d DeviceInfo, includeOptical bool) (Settings, error) {
-	return readDeviceSettings(d, nil, includeOptical)
+	s, _, err := ReadSettingsBank(d, includeOptical)
+	return s, err
 }
 
-// ReadSettingsAndModes reads current settings and inactive rate slots in one session.
-func ReadSettingsAndModes(d DeviceInfo) (Settings, ModeBank, error) {
-	var bank ModeBank
-	s, err := readDeviceSettings(d, &bank, false)
-	return s, bank, err
+// ReadSettingsBank returns the bank selected by the same layout lookup as the read.
+func ReadSettingsBank(d DeviceInfo, includeOptical bool) (Settings, byte, error) {
+	return readDeviceSettings(d, nil, includeOptical)
 }
 
 // ReadSettingsAndModesOpt reads settings, inactive rate slots, and optionally optical-mod registers.
 func ReadSettingsAndModesOpt(d DeviceInfo, includeOptical bool) (Settings, ModeBank, error) {
 	var bank ModeBank
-	s, err := readDeviceSettings(d, &bank, includeOptical)
+	s, _, err := readDeviceSettings(d, &bank, includeOptical)
 	return s, bank, err
 }
 
-func readDeviceSettings(d DeviceInfo, bank *ModeBank, includeOptical bool) (s Settings, err error) {
+func readDeviceSettings(d DeviceInfo, bank *ModeBank, includeOptical bool) (s Settings, slot byte, err error) {
 	m := modelFor(d.PID)
 	err = withDevice(d, func(command exchange) error {
 		l, layoutErr := layoutFor(m, command)
@@ -174,63 +151,54 @@ func readDeviceSettings(d DeviceInfo, bank *ModeBank, includeOptical bool) (s Se
 			return layoutErr
 		}
 		var readErr error
+		slot = l.slot
 		s, readErr = readSettingsOpt(m, l, command, bank, includeOptical)
 		return readErr
 	})
-	return s, err
+	return s, slot, err
+}
+
+type Baseline struct {
+	ActiveBank byte
+	Settings   Settings
 }
 
 func ApplySettings(d DeviceInfo, s Settings) error {
-	return ApplySettingsDiff(d, nil, s)
+	_, err := ApplySettingsDiff(d, nil, s)
+	return err
 }
 
-// ApplySettingsDiff uses an optional confirmed baseline prev to skip redundant
-// radio reads and writes for unchanged fields. Pass nil to reconcile all fields.
-func ApplySettingsDiff(d DeviceInfo, prev *Settings, s Settings) error {
+// ApplySettingsDiff only accepts a baseline from the same connection. The
+// caller fences sessions, and this transaction verifies the active bank.
+func ApplySettingsDiff(d DeviceInfo, prev *Baseline, s Settings) (slot byte, err error) {
 	if err := s.ValidateFor(d.PID); err != nil {
-		return err
+		return 0, err
 	}
-	if prev != nil && *prev == s {
-		return nil
-	}
-	m := modelFor(d.PID)
-	return withDevice(d, func(command exchange) error {
-		l, err := layoutFor(m, command)
-		if err != nil {
-			return err
-		}
-		return applySettingsDiff(m, l, command, prev, s)
+	err = withDevice(d, func(command exchange) error {
+		var applyErr error
+		slot, applyErr = applyInBank(modelFor(d.PID), command, prev, s)
+		return applyErr
 	})
+	return slot, err
 }
 
-// PreserveModes snapshots even inactive rate slots for multi-rate hardware verification.
-func PreserveModes(d DeviceInfo) (func() error, error) {
-	m := modelFor(d.PID)
-	var saved layout
-	var bank [8]byte
-	if err := withDevice(d, func(command exchange) (err error) {
-		l, err := layoutFor(m, command)
-		if err != nil {
-			return err
-		}
-		saved = l
-		bank, err = l.modes.read(command)
-		return err
-	}); err != nil {
-		return nil, err
+func applyInBank(m modelKind, command exchange, prev *Baseline, next Settings) (byte, error) {
+	l, err := layoutFor(m, command)
+	if err != nil {
+		return 0, err
 	}
-	return func() error {
-		return withDevice(d, func(command exchange) error {
-			return saved.modes.write(command, m.display, bank)
-		})
-	}, nil
+	var confirmed *Settings
+	if prev != nil && prev.ActiveBank == l.slot {
+		confirmed = &prev.Settings
+	}
+	return l.slot, applySettingsDiff(m, l, command, confirmed, next)
 }
 
 func withDevice(d DeviceInfo, fn func(exchange) error) error {
 	commandMu.Lock()
 	defer commandMu.Unlock()
 	if platform.LegacyProcesses()["rapoo"] {
-		return fmt.Errorf("请先退出雷柏 A HUB 或 RAPOO AHUB 2.0")
+		return platform.HIDConflict.Errorf("请先退出雷柏 A HUB 或 RAPOO AHUB 2.0")
 	}
 	m := modelFor(d.PID)
 	path, err := syscall.UTF16PtrFromString(d.Path)
@@ -239,7 +207,7 @@ func withDevice(d DeviceInfo, fn func(exchange) error) error {
 	}
 	h, err := syscall.CreateFile(path, syscall.GENERIC_READ|syscall.GENERIC_WRITE, syscall.FILE_SHARE_READ|syscall.FILE_SHARE_WRITE, nil, syscall.OPEN_EXISTING, 0, 0)
 	if err != nil {
-		return fmt.Errorf("打开%s HID：%w", m.display, err)
+		return platform.HIDTransport.Errorf("打开%s HID：%w", m.display, err)
 	}
 	defer syscall.CloseHandle(h)
 	return fn(func(request [reportSize]byte) ([reportSize]byte, error) { return transact(h, request, m.display) })
@@ -247,18 +215,20 @@ func withDevice(d DeviceInfo, fn func(exchange) error) error {
 
 func transact(h syscall.Handle, request [reportSize]byte, display string) (reply [reportSize]byte, err error) {
 	var written uint32
+	platform.CountHIDTransfer()
 	if err := syscall.WriteFile(h, request[:], &written, nil); err != nil {
-		return reply, fmt.Errorf("写入%s HID：%w", display, err)
+		return reply, platform.HIDTransport.Errorf("写入%s HID：%w", display, err)
 	}
-	if written != reportSize {
-		return reply, fmt.Errorf("%s HID 短写：%d / %d", display, written, reportSize)
+	if err := platform.CheckHIDTransfer(int(written), reportSize); err != nil {
+		return reply, fmt.Errorf("%s: %w", display, err)
 	}
 	deadline := time.Now().Add(300 * time.Millisecond)
 	for {
 		reply[0] = reportID
+		platform.CountHIDTransfer()
 		r, _, err := getInput.Call(uintptr(h), uintptr(unsafe.Pointer(&reply[0])), reportSize)
-		if byte(r) == 0 {
-			return reply, fmt.Errorf("读取%s HID：%w", display, err)
+		if !platform.HIDBoolean(r) {
+			return reply, platform.HIDTransport.Errorf("读取%s HID：%w", display, err)
 		}
 		// HidD requests report 6; the receiver overwrites that byte with
 		// status: 1 = complete, 2 = radio command pending.
@@ -270,9 +240,9 @@ func transact(h syscall.Handle, request [reportSize]byte, display string) (reply
 				time.Sleep(10 * time.Millisecond)
 				continue
 			}
-			return reply, fmt.Errorf("%s 无线回复超时", display)
+			return reply, platform.HIDTimeout.Errorf("%s 无线回复超时", display)
 		default:
-			return reply, fmt.Errorf("%s 返回异常状态 0x%02X", display, reply[0])
+			return reply, platform.HIDProtocol.Errorf("%s 返回异常状态 0x%02X", display, reply[0])
 		}
 	}
 }

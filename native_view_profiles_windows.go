@@ -83,7 +83,7 @@ func (u *nativeUI) profileCards(current hub.Profile, found bool) {
 			if bound != 0 {
 				boundLabel = fmt.Sprintf("已关联 %d 个程序", bound)
 			}
-			*text = uiProfileText{"profile-card:" + id, boundLabel}
+			*text = uiProfileText{"profile-card:" + id, boundLabel, u.profileDirty(*p)}
 		}
 		x, y := 279+j*192, 142
 		selected := id == current.ID
@@ -93,7 +93,9 @@ func (u *nativeUI) profileCards(current hub.Profile, found bool) {
 		if id == u.config.Active {
 			u.chip("默认", x+37, y+10, 48, 22, uiGreen, uiGreenBG)
 		}
-		if selected {
+		if text.dirty {
+			u.chip("未保存", x+110, y+10, 60, 22, uiAmber, uiAmberBG)
+		} else if selected {
 			u.chip("编辑中", x+110, y+10, 60, 22, uiAccentHover, 0x233E68)
 		}
 		u.label(p.Name, x+13, y+43, 156, 38, 19, 650, uiText, dtCenter)
@@ -143,20 +145,34 @@ func (u *nativeUI) profileActions(id string, found bool, profileCount int) {
 
 func (u *nativeUI) programBindings(profileID string, mutable bool) {
 	const pageSize = 8
-	programCount := len(u.config.Bindings)
+	var bindings []hub.Binding
+	if u.building {
+		bindings = u.config.Bindings
+		if q := strings.ToLower(strings.TrimSpace(u.programFilter)); q != "" {
+			bindings = nil
+			for _, b := range u.config.Bindings {
+				if strings.Contains(strings.ToLower(b.Process), q) {
+					bindings = append(bindings, b)
+				}
+			}
+		}
+		u.text.programMatches = len(bindings)
+	}
+	programCount := u.text.programMatches
 
 	u.card(256, 422, 996, 354, 16)
 	u.label("游戏与应用程序", 276, 440, 174, 32, 21, 700, uiText, 0)
 	if u.building {
-		u.text.programCount = fmt.Sprintf("%d 个程序", programCount)
+		u.text.programCount = fmt.Sprintf("%d 条关联", programCount)
 	}
 	u.chip(u.text.programCount, 452, 445, 82, 22, uiMuted, uiSub)
 	programPage := u.profilePager("programs-page-prev", "programs-page-next", &u.programPage, &u.text.programPages, programCount, pageSize, 996, 440)
 	captureLabel := "5 秒后捕获并绑定"
 	if u.state.CaptureUntil > 0 {
 		captureLabel = "取消捕获"
-		u.chip("正在等待捕获前台程序…", 553, 445, 185, 22, uiAmber, uiAmberBG)
 	}
+	u.label("程序筛选", 548, 440, 66, 34, 13, 500, uiMuted, 0)
+	u.input("programFilter", u.programFilter, 614, 440, 196, 34, true)
 	if u.building && mutable {
 		u.hit("programs-capture", 822, 440, 166, 34, func() { u.captureProgram(profileID) })
 	}
@@ -168,20 +184,32 @@ func (u *nativeUI) programBindings(profileID string, mutable bool) {
 	u.label("点击程序绑定到当前配置，或将配置卡片拖到程序上", 276, 478, 830, 22, 12, 500, uiMuted, 0)
 	if programCount == 0 {
 		u.round(276, 510, 956, 224, 12, uiSub, uiBorder)
-		u.label("尚未添加程序", 276, 586, 956, 30, 17, 600, uiText, dtCenter)
-		u.label("选择 .exe 文件，或捕获前台程序", 276, 622, 956, 26, 13, 500, uiMuted, dtCenter)
+		if len(u.config.Bindings) != 0 {
+			u.label("没有匹配的程序", 276, 600, 956, 30, 17, 600, uiText, dtCenter)
+		} else {
+			u.label("尚未添加程序", 276, 586, 956, 30, 17, 600, uiText, dtCenter)
+			u.label("选择 .exe 文件，或捕获前台程序", 276, 622, 956, 26, 13, 500, uiMuted, dtCenter)
+		}
 	}
 	for i := programPage * pageSize; i < min(programCount, (programPage+1)*pageSize); i++ {
-		b := u.config.Bindings[i]
 		j := i % pageSize
 		x, y := 280+(j%4)*240, 514+(j/4)*116
 		text := &u.text.programs[j]
+		b := text.binding
 		if u.building {
-			key := "program-card:" + b.Process + ":" + b.Brand
+			b = bindings[i]
+			scope := b.Scope()
+			key := "program-card:" + b.Process + ":" + scope
 			initial, _ := utf8.DecodeRuneInString(b.Process)
-			*text = uiProgramText{id: key, deleteID: "delete:" + key, initial: string(initial), brand: brandDisplayName(b.Brand)}
+			*text = uiProgramText{binding: b, id: key, deleteID: "delete:" + key, initial: string(initial), brand: brandDisplayName(b.Brand), scope: scope}
+			if b.DeviceID != "" {
+				text.brand = u.config.DeviceNames[b.DeviceID]
+				if text.brand == "" {
+					text.brand = brandDisplayName(b.Brand) + " · " + strings.ToUpper(b.DeviceID[max(0, len(b.DeviceID)-4):])
+				}
+			}
 		}
-		target := u.dragging && u.dropProcess == b.Process && u.dropBrand == b.Brand
+		target := u.dragging && u.dropProcess == b.Process && u.dropBrand == text.scope
 		fill, border := u.surface(text.id, target, mutable)
 		u.round(x, y, 228, 104, 12, fill, border)
 		if target {
@@ -207,10 +235,11 @@ func (u *nativeUI) programBindings(profileID string, mutable bool) {
 			}
 		}
 		if u.building && mutable {
-			h := u.hit(text.id, x, y, 228, 104, func() { u.bindProgram(b.Process, b.Brand, profileID) })
-			h.process, h.brand = b.Process, b.Brand
+			scope := text.scope
+			h := u.hit(text.id, x, y, 228, 104, func() { u.bindProgram(b.Process, scope, profileID) })
+			h.process, h.brand = b.Process, scope
 			// The overlapping delete control is registered last for hit precedence.
-			u.hit(text.deleteID, x+188, y+9, 30, 29, func() { u.deleteProgramBinding(b.Process, b.Brand) })
+			u.hit(text.deleteID, x+188, y+9, 30, 29, func() { u.deleteProgramBinding(b.Process, scope) })
 		}
 		fg := uiDim
 		if mutable && u.hot(text.deleteID) {
@@ -254,24 +283,30 @@ func (u *nativeUI) deleteProfile(id string) {
 		return
 	}
 	u.editingProfile = u.config.Active
-	u.saveCollected()
+	u.saveCollected(configOnly)
 }
 
-func (u *nativeUI) bindProgram(process, brand, profileID string) {
+func (u *nativeUI) bindProgram(process, scope, profileID string) {
 	if !u.readyToSave() {
 		return
 	}
-	if err := u.config.BindScoped(process, brand, profileID); err != nil {
+	var err error
+	if brand, id, exact := strings.Cut(scope, ":"); exact {
+		err = u.config.BindDevice(process, hub.Device{Brand: brand, ID: id}, profileID)
+	} else {
+		err = u.config.BindScoped(process, scope, profileID)
+	}
+	if err != nil {
 		u.fail(err)
 		return
 	}
-	u.saveCollected()
+	u.saveCollected(configOnly)
 }
 
-func (u *nativeUI) deleteProgramBinding(process, brand string) {
+func (u *nativeUI) deleteProgramBinding(process, scope string) {
 	u.commitProfileEdit(func() {
 		u.config.Bindings = slices.DeleteFunc(u.config.Bindings, func(b hub.Binding) bool {
-			return b.Process == process && b.Brand == brand
+			return b.Process == process && b.Scope() == scope
 		})
 	})
 }
@@ -279,7 +314,7 @@ func (u *nativeUI) deleteProgramBinding(process, brand string) {
 func (u *nativeUI) commitProfileEdit(fn func()) {
 	if u.readyToSave() {
 		fn()
-		u.saveCollected()
+		u.saveCollected(configOnly)
 	}
 }
 
@@ -297,9 +332,9 @@ func (u *nativeUI) captureProgram(id string) {
 	if !u.readyToSave() {
 		return
 	}
-	c := hub.Clone(u.config)
+	base, c := u.draftSave()
 	u.work(func() error {
-		if err := u.engine.Update(c); err != nil {
+		if err := u.engine.UpdateIfRevision(base, c); err != nil {
 			return err
 		}
 		return u.engine.Capture(id)
@@ -360,19 +395,21 @@ func (u *nativeUI) viewSettings() {
 	u.button(directoryID, "打开数据目录", "arrow-up-right", 276, 604, 156, 42, uiNormal, true)
 	u.button(updateID, u.text.upd.buttonText, "download", 444, 604, 208, 42, u.text.upd.buttonStyle, u.text.upd.buttonOn)
 
-	u.card(692, 82, 560, 694, 16)
-	u.label("活动记录", 712, 102, 520, 36, 23, 700, uiText, 0)
-	u.label("最近 10 条事件", 712, 144, 520, 24, 13, 500, uiMuted, 0)
-	count := min(10, len(u.state.Events))
+	u.diagnosticsPanel()
+	u.card(692, 496, 560, 280, 16)
+	u.label("活动记录", 712, 510, 520, 36, 21, 700, uiText, 0)
+	total := min(10, len(u.state.Events))
+	page := u.profilePager("activity:prev", "activity:next", &u.activityPage, &u.text.activityPages, total, 5, 1112, 512)
+	count := min(5, total-page*5)
 	if count == 0 {
-		u.label("暂无活动记录", 712, 434, 520, 50, 15, 500, uiDim, dtCenter)
+		u.label("暂无活动记录", 712, 610, 520, 50, 15, 500, uiDim, dtCenter)
 		return
 	}
 	if count > 1 {
-		u.line(723, 206, 723, 206+(count-1)*55, 1, uiDivider)
+		u.line(723, 572, 723, 572+(count-1)*42, 1, uiDivider)
 	}
-	for i, event := range u.state.Events[:count] {
-		y := 192 + i*55
+	for i, event := range u.state.Events[page*5 : page*5+count] {
+		y := 558 + i*42
 		color := uiAccent
 		switch {
 		case strings.Contains(event.Message, "失败") || strings.Contains(event.Message, "冲突"):

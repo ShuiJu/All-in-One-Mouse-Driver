@@ -67,6 +67,7 @@ func TestStatusRefreshDriftReappliesOnProfileChangeOrUpdate(t *testing.T) {
 			actual := same
 			actual.Trajectory = "stable"
 			e.hw = &stateRefreshHardware{fakeHardware: base, settings: map[string]Parameters{"l1": actual}}
+			activateWindow(e)
 			e.RefreshDevices()
 			e.step(false)
 			*fg = "another-unbound.exe"

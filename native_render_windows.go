@@ -273,13 +273,11 @@ func drawNativeText(dc, font uintptr, s string, area rect, color uint32, flags u
 	if dc == 0 || s == "" {
 		return 0
 	}
-	// One UTF-16 unit per input byte is an upper bound, including surrogate
-	// pairs. Most labels fit on the stack; long notices still render intact.
+	s = boundedNativeText(s)
+	// Keep conversion on the stack even when a diagnostic or hardware error
+	// supplies an unusually long UTF-8 string.
 	var scratch [256]uint16
 	text := scratch[:0]
-	if len(s) > len(scratch) {
-		text = make([]uint16, 0, len(s))
-	}
 	for _, r := range s {
 		if r <= 0xffff {
 			if r != 0 {
@@ -316,4 +314,23 @@ func drawNativeText(dc, font uintptr, s string, area rect, color uint32, flags u
 		syscall.SyscallN(gdiSetBkMode.Addr(), dc, oldMode)
 	}
 	return 0
+}
+
+// boundedNativeText returns a view of s that fits the fixed UTF-16 conversion
+// buffer. It never allocates. The UI layout stores this view for model-derived
+// notices, while the renderer keeps the same bound as a final safety net.
+func boundedNativeText(s string) string {
+	const maxUTF16Units = 255
+	units := 0
+	for offset, r := range s {
+		n := 1
+		if r > 0xffff {
+			n = 2
+		}
+		if units+n > maxUTF16Units {
+			return s[:offset]
+		}
+		units += n
+	}
+	return s
 }

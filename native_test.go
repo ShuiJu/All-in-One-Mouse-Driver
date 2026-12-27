@@ -188,7 +188,7 @@ func TestBrandDisplayName(t *testing.T) {
 	}
 }
 func TestQAEndgameFixtureIsReadOnlyOP1w4KV2(t *testing.T) {
-	devices, err := (readOnlyHardware{}).Discover()
+	devices, err := (readOnlyHardware{}).Discover(nil)
 	if err != nil || len(devices) != 1 {
 		t.Fatalf("qa devices = %#v, %v", devices, err)
 	}
@@ -202,21 +202,36 @@ func TestQAEndgameFixtureIsReadOnlyOP1w4KV2(t *testing.T) {
 }
 func TestQAAllBrandsIncludesReadOnlyHeadset(t *testing.T) {
 	h := readOnlyHardware{allBrands: true}
-	devices, err := h.Discover()
-	if err != nil || len(devices) <= devicesPerPage {
-		t.Fatalf("expected multiple device pages: %v, %v", devices, err)
+	e, err := hub.NewEngine(t.TempDir()+"/config.json", h, func() (string, error) { return "qa.exe", nil }, func() map[string]bool { return map[string]bool{} })
+	if err != nil {
+		t.Fatal(err)
 	}
-	d := devices[3]
-	if d.Brand != "moondrop" || !deviceOnline(&d) || d.Battery == nil || d.Firmware != "1.5.0" || !d.MicENCSupported || !d.MicGainSupported {
-		t.Fatalf("headset fixture = %+v", d)
+	// PrintWindow can capture a visible window that never received focus.
+	e.SetVisible(true)
+	for _, active := range []bool{false, true} {
+		e.SetForeground(active)
+		e.Tick()
+		s := e.Snapshot()
+		if len(s.Devices) != 6 || e.Counters().ApplyAttempts != 0 || len(s.Events) != len(s.Devices) {
+			t.Fatalf("foreground=%v devices=%d counters=%+v events=%v", active, len(s.Devices), e.Counters(), s.Events)
+		}
+		for _, d := range s.Devices {
+			if !d.HasObservation() || d.Battery == nil || *d.Battery != 82 || d.IsCharging() != (d.Brand == "rapoo") {
+				t.Fatalf("foreground=%v missing QA observation: %+v", active, d)
+			}
+		}
+		d := s.Devices[3]
+		if d.Brand != "moondrop" || !deviceOnline(&d) || d.Firmware != "1.5.0" || !d.MicENCSupported || !d.MicGainSupported || d.Applied.MicGain != 15 {
+			t.Fatalf("headset fixture = %+v", d)
+		}
 	}
-	if err := h.Apply(d, hub.Parameters{MicENC: true}); err == nil {
+	if err := h.Apply(e.Snapshot().Devices[3], hub.Parameters{MicENC: true}); err == nil {
 		t.Fatal("QA accepted a headset write")
 	}
 }
 
 func TestQAAllBrandsRapooArtwork(t *testing.T) {
-	devices, err := (readOnlyHardware{allBrands: true}).Discover()
+	devices, err := (readOnlyHardware{allBrands: true}).Discover(nil)
 	if err != nil || len(devices) < 6 {
 		t.Fatalf("missing Rapoo QA devices: %v, %v", devices, err)
 	}

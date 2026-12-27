@@ -40,9 +40,8 @@ type Client struct {
 }
 
 var (
-	semverRe     = regexp.MustCompile(`^[vV](\d+)\.(\d+)\.(\d+)$`)
-	sha256HexRe  = regexp.MustCompile(`^[0-9a-fA-F]{64}$`)
-	bodySHA256Re = regexp.MustCompile("(?i)SHA-?256[：:\\s]+`?([0-9a-f]{64})`?")
+	semverRe    = regexp.MustCompile(`^[vV](\d+)\.(\d+)\.(\d+)$`)
+	sha256HexRe = regexp.MustCompile(`^[0-9a-fA-F]{64}$`)
 )
 
 func parseVersion(s string) ([3]int, error) {
@@ -153,7 +152,7 @@ type githubAsset struct {
 	BrowserDownloadURL string `json:"browser_download_url"`
 }
 
-func parseDigest(digest, body string) string {
+func parseDigest(digest string) string {
 	d := strings.TrimSpace(digest)
 	if len(d) > 7 && strings.EqualFold(d[:7], "sha256:") {
 		d = strings.TrimSpace(d[7:])
@@ -161,22 +160,15 @@ func parseDigest(digest, body string) string {
 	if sha256HexRe.MatchString(d) {
 		return strings.ToLower(d)
 	}
-	if m := bodySHA256Re.FindStringSubmatch(body); m != nil {
-		return strings.ToLower(m[1])
-	}
 	return ""
 }
 
+func assetName(tag string) string { return "MouseHub." + tag + ".exe" }
+
 func selectAsset(tag string, assets []githubAsset) (githubAsset, bool) {
-	exact := "MouseHub." + tag + ".exe"
+	exact := assetName(tag)
 	for _, a := range assets {
-		if strings.EqualFold(a.Name, exact) {
-			return a, true
-		}
-	}
-	for _, a := range assets {
-		lower := strings.ToLower(a.Name)
-		if strings.HasPrefix(lower, "mousehub.") && strings.HasSuffix(lower, ".exe") {
+		if a.Name == exact {
 			return a, true
 		}
 	}
@@ -228,7 +220,12 @@ func (c *Client) CheckLatest(ctx context.Context, currentVersion string) (*Relea
 	}
 	asset, ok := selectAsset(rel.TagName, rel.Assets)
 	if !ok {
-		return nil, false, fmt.Errorf("新版本 %s 未包含 MouseHub 可执行文件", rel.TagName)
+		return nil, false, fmt.Errorf("新版本未包含 %s", assetName(rel.TagName))
+	}
+	// Release notes can describe several artifacts. Only trust this asset's digest.
+	digest := parseDigest(asset.Digest)
+	if digest == "" {
+		return nil, false, fmt.Errorf("%s 缺少有效的 SHA-256 摘要", asset.Name)
 	}
 	if err := c.validateURL(asset.BrowserDownloadURL, true); err != nil {
 		return nil, false, err
@@ -238,7 +235,7 @@ func (c *Client) CheckLatest(ctx context.Context, currentVersion string) (*Relea
 		AssetName:   asset.Name,
 		DownloadURL: asset.BrowserDownloadURL,
 		Size:        asset.Size,
-		SHA256:      parseDigest(asset.Digest, rel.Body),
+		SHA256:      digest,
 		HTMLURL:     rel.HTMLURL,
 	}, true, nil
 }

@@ -121,3 +121,93 @@ func TestNativeProfilesPagersAppearOnlyWithOverflow(t *testing.T) {
 	hitCenter(t, u, "profile-card:daily")
 	hitCenter(t, u, "program-card:cs2.exe:lamzu")
 }
+
+type manualSaveHardware struct {
+	device hub.Device
+	writes int
+}
+
+func (hw *manualSaveHardware) Discover(map[string]bool) ([]hub.Device, error) {
+	return []hub.Device{hw.device}, nil
+}
+
+func (hw *manualSaveHardware) Battery(hub.Device) (*int, *bool) {
+	return hw.device.Battery, hw.device.Charging
+}
+
+func (hw *manualSaveHardware) Apply(_ hub.Device, p hub.Parameters) error {
+	hw.writes++
+	hw.device.Applied = &p
+	return nil
+}
+
+func TestManualSaveIntent(t *testing.T) {
+	u := uiFixture("profiles", "endgame")
+	hw := &manualSaveHardware{device: u.state.Devices[0]}
+	e, err := hub.NewEngine(filepath.Join(t.TempDir(), "config.json"), hw,
+		func() (string, error) { return "notepad.exe", nil }, func() map[string]bool { return nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	u.engine, u.results = e, make(chan uiWorkResult, 1)
+	u.layout()
+	wait := func(want int) {
+		t.Helper()
+		select {
+		case r := <-u.results:
+			if r.failed || hw.writes != want {
+				t.Fatalf("result %+v, writes %d, want %d", r, hw.writes, want)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatal("save did not complete")
+		}
+		u.busy = false
+		u.state = e.Snapshot()
+		u.loadDraft()
+	}
+	u.commitProfileEdit(func() { u.config.AutoEnabled = false })
+	wait(0)
+	e.Tick()
+	u.bindProgram("cs2.exe", "", "game")
+	wait(0)
+	u.save()
+	wait(0)
+	u.view, u.editingProfile = "parameters", "game"
+	u.layout()
+	u.save()
+	wait(1)
+	e.Tick()
+	u.editingProfile = "daily"
+	if got := u.committedProfileName(e.Snapshot()); got != "游戏配置" {
+		t.Fatalf("manual profile replaced: %s", got)
+	}
+}
+
+func TestDirtyUIRetainsOriginalRevisionAcrossEngineUpdate(t *testing.T) {
+	e, err := hub.NewEngine(filepath.Join(t.TempDir(), "config.json"), readOnlyHardware{}, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	u := uiFixture("profiles", "endgame")
+	u.engine, u.visible = e, true
+	u.state = e.Snapshot()
+	u.loadDraft()
+	u.config.Profiles[0].Name = "Work"
+	u.dirty = true
+	other := e.Snapshot().Config
+	if err := other.BindScoped("late.exe", "", "game"); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.Update(other); err != nil {
+		t.Fatal(err)
+	}
+	u.onEngineUpdate()
+	base, draft := u.draftSave()
+	if err := e.UpdateIfRevision(base, draft); err != nil {
+		t.Fatal(err)
+	}
+	got := e.Snapshot().Config
+	if got.Profiles[0].Name != "Work" || len(got.Bindings) != 1 || got.Bindings[0].Process != "late.exe" {
+		t.Fatal("UI lost draft or independent engine commit")
+	}
+}

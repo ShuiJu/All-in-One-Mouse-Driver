@@ -121,3 +121,25 @@ func TestMoondropIdentityCachesOnlyPriorOnlineData(t *testing.T) {
 		t.Fatalf("partial read: %+v", partial)
 	}
 }
+
+func TestMoondropLinkOnlyRetainsOnlySameSessionMetadata(t *testing.T) {
+	e, hw, _, _ := setup(t)
+	d := Device{ID: "headset", Brand: "moondrop", path: "receiver", hid: deviceHandles{m: moondrop.DeviceInfo{PID: moondrop.GM01PID}}}
+	battery := 82
+	scan := func(s moondrop.Snapshot) Device {
+		hw.devices = []Device{observeMoondrop(d, func(moondrop.DeviceInfo) (moondrop.Snapshot, error) { return s, nil })}
+		e.Tick()
+		return e.Snapshot().Devices[0]
+	}
+	activateWindow(e)
+	scan(moondrop.Snapshot{Online: true, Firmware: "1.5.0", Battery: &battery, Settings: moondrop.Settings{GainSupported: true}})
+	e.SetForeground(false)
+	link := moondrop.Snapshot{Online: true, LinkOnly: true}
+	if got := scan(link); got.Battery == nil || *got.Battery != battery || !got.MicGainSupported || got.Firmware != "1.5.0" || hw.batteries != 0 {
+		t.Fatalf("background link check lost metadata or polled battery: %+v queries=%d", got, hw.batteries)
+	}
+	d.path = "replacement"
+	if got := scan(link); got.Battery != nil || got.MicGainSupported || got.Firmware != "" {
+		t.Fatalf("new session inherited old headset details: %+v", got)
+	}
+}

@@ -1,6 +1,8 @@
 package rapoo
 
-import "fmt"
+import (
+	"mousehub/internal/platform"
+)
 
 const (
 	ModeOffice      = "office"
@@ -83,34 +85,34 @@ func (s Settings) ValidateAny() error {
 
 func (s Settings) validate(m modelKind) error {
 	if s.Poll != 0 && rateIndex(s.Poll) < 0 {
-		return fmt.Errorf("%s 不支持 %d Hz", m.display, s.Poll)
+		return platform.HIDUnsupported.Errorf("%s 不支持 %d Hz", m.display, s.Poll)
 	}
 	if s.Mode != "" && !SupportsMode(s.Poll, s.Mode) {
-		return fmt.Errorf("%s 的 %d Hz 不支持性能模式 %q", m.display, s.Poll, s.Mode)
+		return platform.HIDUnsupported.Errorf("%s 的 %d Hz 不支持性能模式 %q", m.display, s.Poll, s.Mode)
 	}
 	if s.LOD != 0 && (s.LOD < m.minLOD || s.LOD > m.maxLOD) {
-		return fmt.Errorf("%s LOD 须为 %d.%d–%d.%d mm", m.display, m.minLOD/10, m.minLOD%10, m.maxLOD/10, m.maxLOD%10)
+		return platform.HIDInvalid.Errorf("%s LOD 须为 %d.%d–%d.%d mm", m.display, m.minLOD/10, m.minLOD%10, m.maxLOD/10, m.maxLOD%10)
 	}
 	if s.RFPower != "" && s.RFPower != RFPowerAdaptive && s.RFPower != RFPowerFull {
-		return fmt.Errorf("%s 无线射频策略无效：%q", m.display, s.RFPower)
+		return platform.HIDInvalid.Errorf("%s 无线射频策略无效：%q", m.display, s.RFPower)
 	}
 	if s.RadioProtocol != "" && s.RadioProtocol != RadioProtocolTurbo && s.RadioProtocol != RadioProtocolInitial {
-		return fmt.Errorf("%s 通讯协议无效：%q", m.display, s.RadioProtocol)
+		return platform.HIDInvalid.Errorf("%s 通讯协议无效：%q", m.display, s.RadioProtocol)
 	}
 	if s.RT.Set {
 		if !m.rt {
-			return fmt.Errorf("%s 不支持按键触发设置", m.display)
+			return platform.HIDUnsupported.Errorf("%s 不支持按键触发设置", m.display)
 		}
 		if err := s.RT.Validate(); err != nil {
-			return fmt.Errorf("%s %w", m.display, err)
+			return platform.HIDInvalid.Errorf("%s %w", m.display, err)
 		}
 	}
 	if s.Optical.Set {
 		if !m.optical {
-			return fmt.Errorf("%s 不支持光微动扫描与去抖设置", m.display)
+			return platform.HIDUnsupported.Errorf("%s 不支持光微动扫描与去抖设置", m.display)
 		}
 		if err := s.Optical.Validate(); err != nil {
-			return fmt.Errorf("%s %w", m.display, err)
+			return platform.HIDInvalid.Errorf("%s %w", m.display, err)
 		}
 	}
 	return validateSleep(m.display, s.Sleep)
@@ -157,7 +159,7 @@ func readSettingsOpt(m modelKind, l layout, command exchange, modeBank *ModeBank
 		}
 	}
 	if s.Poll == 0 {
-		return s, fmt.Errorf("%s 返回未知回报率 0x%02X", m.display, p[0])
+		return s, platform.HIDProtocol.Errorf("%s 返回未知回报率 0x%02X", m.display, p[0])
 	}
 	bank, err := l.modes.read(command)
 	if err != nil {
@@ -165,7 +167,7 @@ func readSettingsOpt(m modelKind, l layout, command exchange, modeBank *ModeBank
 	}
 	s.Mode = ModeBank(bank).ModeAt(s.Poll)
 	if s.Mode == "" {
-		return s, fmt.Errorf("%s 的 %d Hz 返回未知性能模式 0x%02X", m.display, s.Poll, bank[rateIndex(s.Poll)])
+		return s, platform.HIDProtocol.Errorf("%s 的 %d Hz 返回未知性能模式 0x%02X", m.display, s.Poll, bank[rateIndex(s.Poll)])
 	}
 	if modeBank != nil {
 		*modeBank = ModeBank(bank)
@@ -176,7 +178,7 @@ func readSettingsOpt(m modelKind, l layout, command exchange, modeBank *ModeBank
 		return s, err
 	}
 	if sensor[0] < 1 || sensor[0] > 11 || sensor[1] > 1 {
-		return s, fmt.Errorf("%s 返回未知传感器设置 %x", m.display, sensor[:2])
+		return s, platform.HIDProtocol.Errorf("%s 返回未知传感器设置 %x", m.display, sensor[:2])
 	}
 	s.LOD = m.minLOD + int(sensor[0]) - 1
 	s.MotionSyncSet, s.MotionSync = true, sensor[1] == 1
@@ -194,7 +196,7 @@ func readSettingsOpt(m modelKind, l layout, command exchange, modeBank *ModeBank
 	case 1:
 		s.RFPower = RFPowerFull
 	default:
-		return s, fmt.Errorf("%s 返回未知无线射频策略 0x%02X", m.display, rf[0])
+		return s, platform.HIDProtocol.Errorf("%s 返回未知无线射频策略 0x%02X", m.display, rf[0])
 	}
 	protocol, err := l.protocol.read(command)
 	if err != nil {
@@ -206,7 +208,7 @@ func readSettingsOpt(m modelKind, l layout, command exchange, modeBank *ModeBank
 	case initialProtocolCode:
 		s.RadioProtocol = RadioProtocolInitial
 	default:
-		return s, fmt.Errorf("%s 返回未知通讯协议 0x%02X", m.display, protocol[0])
+		return s, platform.HIDProtocol.Errorf("%s 返回未知通讯协议 0x%02X", m.display, protocol[0])
 	}
 	if l.rt != nil {
 		s.RT, err = readRT(m.display, l.rt, command)
@@ -281,7 +283,7 @@ func applySettingsDiff(m modelKind, l layout, command exchange, prev *Settings, 
 	}
 	if s.RT.Set {
 		if l.rt == nil {
-			return fmt.Errorf("%s 不支持按键触发设置", m.display)
+			return platform.HIDUnsupported.Errorf("%s 不支持按键触发设置", m.display)
 		}
 		var prevRT *RTSettings
 		if prev != nil && prev.RT.Set {
@@ -293,7 +295,7 @@ func applySettingsDiff(m modelKind, l layout, command exchange, prev *Settings, 
 	}
 	if s.Optical.Set {
 		if l.optical == nil {
-			return fmt.Errorf("%s 不支持光微动扫描与去抖设置", m.display)
+			return platform.HIDUnsupported.Errorf("%s 不支持光微动扫描与去抖设置", m.display)
 		}
 		var prevOptical *OpticalSettings
 		if prev != nil && prev.Optical.Set {

@@ -103,6 +103,7 @@ func TestRapooDefersWritesWhileInitialReadFails(t *testing.T) {
 	hw.err = nil
 	hw.actual = Parameters{Poll: 1000, Mode: rapoo.ModeBalanced, LOD: 10, MotionSyncSet: true,
 		RFPower: rapoo.RFPowerFull, RadioProtocol: rapoo.RadioProtocolTurbo}
+	activateWindow(e)
 	e.RefreshDevices()
 	e.step(false)
 	want := hw.actual

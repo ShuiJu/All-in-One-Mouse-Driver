@@ -3,6 +3,7 @@ package updater
 import (
 	"context"
 	"crypto/sha256"
+	"debug/pe"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -17,33 +18,31 @@ import (
 	"time"
 )
 
-const (
-	createNoWindow     = 0x08000000
-	processSynchronize = 0x00100000
-)
-
-var (
-	kernel32DLL           = syscall.NewLazyDLL("kernel32.dll")
-	procOpenProcess       = kernel32DLL.NewProc("OpenProcess")
-	procWaitForSingleObj  = kernel32DLL.NewProc("WaitForSingleObject")
-	procCloseHandle       = kernel32DLL.NewProc("CloseHandle")
-)
+const createNoWindow = 0x08000000
 
 // DownloadAndStage downloads info.DownloadURL to a temporary file next to
 // currentExe, verifies size/PE header/SHA-256, and runs a version preflight.
 func DownloadAndStage(ctx context.Context, c *Client, info ReleaseInfo, currentExe string, onProgress func(done, total int64)) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	if info.AssetName != assetName(info.Tag) {
+		return "", fmt.Errorf("更新文件名不匹配")
+	}
+	if !sha256HexRe.MatchString(info.SHA256) {
+		return "", fmt.Errorf("更新文件缺少有效的 SHA-256 摘要")
+	}
 	if err := c.validateURL(info.DownloadURL, true); err != nil {
 		return "", err
 	}
-	dir := filepath.Dir(currentExe)
-	stagedPath := filepath.Join(dir, fmt.Sprintf("MouseHub.update.%d.exe", os.Getpid()))
-	f, err := os.OpenFile(stagedPath, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0700)
+	f, err := os.CreateTemp(filepath.Dir(currentExe), "MouseHub.update.*.exe")
 	if err != nil {
 		if errors.Is(err, os.ErrPermission) {
 			return "", fmt.Errorf("当前目录无写入权限，请移至可写目录后重试")
 		}
 		return "", fmt.Errorf("无法创建临时更新文件：%w", err)
 	}
+	stagedPath := f.Name()
 	keep := false
 	defer func() {
 		if !keep {
@@ -80,16 +79,16 @@ func DownloadAndStage(ctx context.Context, c *Client, info ReleaseInfo, currentE
 	var header [2]byte
 	headerLen := 0
 	for {
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
 		n, readErr := resp.Body.Read(buf)
 		if n > 0 {
 			written += int64(n)
 			if written > MaxDownloadBytes {
 				return "", fmt.Errorf("更新文件超过大小限制（100 MiB）")
 			}
-			for headerLen < 2 && headerLen < n {
-				header[headerLen] = buf[headerLen]
-				headerLen++
-			}
+			headerLen += copy(header[headerLen:], buf[:n])
 			if _, wErr := f.Write(buf[:n]); wErr != nil {
 				return "", fmt.Errorf("写入更新文件失败：%w", wErr)
 			}
@@ -116,34 +115,68 @@ func DownloadAndStage(ctx context.Context, c *Client, info ReleaseInfo, currentE
 	if onProgress != nil {
 		onProgress(written, total)
 	}
-	if err := f.Close(); err != nil {
-		return "", fmt.Errorf("保存更新文件失败：%w", err)
-	}
 	if headerLen < 2 || header[0] != 'M' || header[1] != 'Z' {
 		return "", fmt.Errorf("下载文件不是有效的 Windows 可执行文件")
 	}
 	if info.Size > 0 && written != info.Size {
 		return "", fmt.Errorf("下载文件大小不匹配（得到 %d，预期 %d）", written, info.Size)
 	}
-	if info.SHA256 != "" {
-		got := hex.EncodeToString(hasher.Sum(nil))
-		if !strings.EqualFold(got, info.SHA256) {
-			return "", fmt.Errorf("SHA-256 校验失败，已放弃安装")
-		}
+	if got := hex.EncodeToString(hasher.Sum(nil)); !strings.EqualFold(got, info.SHA256) {
+		return "", fmt.Errorf("SHA-256 校验失败，已放弃安装")
 	}
-	verify := verifyBinaryVersion
+	if err := validateExecutable(f, written); err != nil {
+		return "", err
+	}
+	if err := f.Close(); err != nil {
+		return "", fmt.Errorf("保存更新文件失败：%w", err)
+	}
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
 	if c != nil && c.VerifyBinary != nil {
-		verify = c.VerifyBinary
+		err = c.VerifyBinary(stagedPath, info.Tag)
+	} else {
+		err = verifyBinaryVersion(ctx, stagedPath, info.Tag)
 	}
-	if err := verify(stagedPath, info.Tag); err != nil {
+	if err != nil {
+		return "", err
+	}
+	if err := ctx.Err(); err != nil {
 		return "", err
 	}
 	keep = true
 	return stagedPath, nil
 }
 
-func verifyBinaryVersion(path, wantTag string) error {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+func validateExecutable(r io.ReaderAt, size int64) error {
+	image, err := pe.NewFile(r)
+	if err != nil {
+		return fmt.Errorf("无效的 PE 文件：%w", err)
+	}
+	h, ok := image.OptionalHeader.(*pe.OptionalHeader64)
+	if !ok || image.Machine != pe.IMAGE_FILE_MACHINE_AMD64 ||
+		image.Characteristics&(pe.IMAGE_FILE_EXECUTABLE_IMAGE|pe.IMAGE_FILE_DLL) != pe.IMAGE_FILE_EXECUTABLE_IMAGE {
+		return fmt.Errorf("更新文件不是 AMD64 Windows 可执行程序")
+	}
+	// debug/pe parses section headers without reading the section contents.
+	var entry bool
+	for _, s := range image.Sections {
+		if s.Size > 0 && int64(s.Offset)+int64(s.Size) > size {
+			return fmt.Errorf("PE 节数据不完整")
+		}
+		if s.Characteristics&pe.IMAGE_SCN_MEM_EXECUTE != 0 && s.Offset != 0 &&
+			h.AddressOfEntryPoint >= s.VirtualAddress && h.AddressOfEntryPoint-s.VirtualAddress < s.Size {
+			entry = true
+		}
+	}
+	if !entry {
+		return fmt.Errorf("PE 文件缺少有效的程序入口")
+	}
+	return nil
+}
+
+func verifyBinaryVersion(parent context.Context, path, wantTag string) error {
+	ctx, cancel := context.WithTimeout(parent, 5*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, path, "--version")
 	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: createNoWindow}
@@ -158,20 +191,22 @@ func verifyBinaryVersion(path, wantTag string) error {
 	return nil
 }
 
-// swapExecutable atomically moves currentExe to backupPath and stagedPath to currentExe,
-// rolling back if the second rename fails.
+// MoveFile (unlike os.Rename on Windows) never overwrites a recovery copy.
 func swapExecutable(currentExe, stagedPath, backupPath string) error {
-	if err := os.Remove(backupPath); err != nil && !os.IsNotExist(err) {
-		return fmt.Errorf("无法清理旧版本备份：%w", err)
+	if err := syscall.Rename(currentExe, backupPath); err != nil {
+		return fmt.Errorf("无法备份当前程序至 %s：%w", backupPath, err)
 	}
-	if err := os.Rename(currentExe, backupPath); err != nil {
-		return fmt.Errorf("无法备份当前程序：%w", err)
-	}
-	if err := os.Rename(stagedPath, currentExe); err != nil {
-		_ = os.Rename(backupPath, currentExe)
-		return fmt.Errorf("无法替换当前程序：%w", err)
+	if err := syscall.Rename(stagedPath, currentExe); err != nil {
+		return restoreBackup(currentExe, backupPath, fmt.Errorf("无法替换当前程序：%w", err))
 	}
 	return nil
+}
+
+func restoreBackup(currentExe, backupPath string, cause error) error {
+	if err := syscall.Rename(backupPath, currentExe); err != nil {
+		return fmt.Errorf("%w；回滚失败，请检查备份 %s：%w", cause, backupPath, err)
+	}
+	return fmt.Errorf("%w；已回滚", cause)
 }
 
 // ReplaceAndLaunch replaces currentExe with stagedPath and launches the new
@@ -187,9 +222,11 @@ func ReplaceAndLaunch(currentExe, stagedPath string, extraArgs []string) error {
 	cmd := exec.Command(currentExe, args...)
 	cmd.Dir = filepath.Dir(currentExe)
 	if err := cmd.Start(); err != nil {
-		_ = os.Rename(currentExe, stagedPath)
-		_ = os.Rename(backupPath, currentExe)
-		return fmt.Errorf("新版本启动失败，已回滚：%w", err)
+		cause := fmt.Errorf("新版本启动失败：%w", err)
+		if moveErr := syscall.Rename(currentExe, stagedPath); moveErr != nil {
+			return fmt.Errorf("%w；回滚失败，无法移走新版本，备份位于 %s：%w", cause, backupPath, moveErr)
+		}
+		return restoreBackup(currentExe, backupPath, cause)
 	}
 	if cmd.Process != nil {
 		_ = cmd.Process.Release()
@@ -197,21 +234,33 @@ func ReplaceAndLaunch(currentExe, stagedPath string, extraArgs []string) error {
 	return nil
 }
 
-// WaitForProcessExit blocks until pid exits or timeout expires.
-func WaitForProcessExit(pid int, timeout time.Duration) {
-	if pid <= 0 {
-		return
+// WaitForProcessExit succeeds only when the previous process is gone.
+func WaitForProcessExit(pid int, timeout time.Duration) error {
+	if pid <= 0 || pid > 1<<32-1 {
+		return fmt.Errorf("无效的旧版本进程 ID：%d", pid)
 	}
-	h, _, _ := procOpenProcess.Call(processSynchronize, 0, uintptr(uint32(pid)))
-	if h == 0 {
-		return
+	h, err := syscall.OpenProcess(syscall.SYNCHRONIZE, false, uint32(pid))
+	const invalidParameter = syscall.Errno(87) // PID already gone before OpenProcess.
+	if errors.Is(err, invalidParameter) {
+		return nil
 	}
-	defer procCloseHandle.Call(h)
-	ms := uint32(0)
-	if timeout > 0 {
-		ms = uint32(timeout / time.Millisecond)
+	if err != nil {
+		return fmt.Errorf("无法打开旧版本进程 %d：%w", pid, err)
 	}
-	procWaitForSingleObj.Call(h, uintptr(ms))
+	defer syscall.CloseHandle(h)
+	ms := min(max(timeout.Milliseconds(), 0), 1<<32-2) // Never pass INFINITE.
+	result, err := syscall.WaitForSingleObject(h, uint32(ms))
+	if err != nil {
+		return fmt.Errorf("等待旧版本进程 %d 失败：%w", pid, err)
+	}
+	switch result {
+	case syscall.WAIT_OBJECT_0:
+		return nil
+	case syscall.WAIT_TIMEOUT:
+		return fmt.Errorf("等待旧版本进程 %d 退出超时：%w", pid, context.DeadlineExceeded)
+	default:
+		return fmt.Errorf("等待旧版本进程 %d 返回异常状态：%#x", pid, result)
+	}
 }
 
 // CleanupOldBinary deletes a backup executable only if its path ends with .old.

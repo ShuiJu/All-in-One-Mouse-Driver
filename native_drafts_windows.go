@@ -121,6 +121,9 @@ func (u *nativeUI) pruneRestoredOverride(c *hub.Config) {
 	draft, ok := c.Find(id)
 	if ok && draft.Settings[key] != nil && draft.Settings[d.Brand] != nil && *draft.Settings[key] == *draft.Settings[d.Brand] {
 		delete(draft.Settings, key)
+		if d.Brand == "rapoo" && base.RapooInherit[d.ID] {
+			draft.RapooInherit[d.ID] = true
+		}
 	}
 }
 
@@ -130,11 +133,61 @@ func equalDraft(a, b hub.Config) bool {
 		!slices.Equal(a.Bindings, b.Bindings) {
 		return false
 	}
-	return slices.EqualFunc(a.Profiles, b.Profiles, func(a, b hub.Profile) bool {
-		return a.ID == b.ID && a.Name == b.Name && maps.EqualFunc(a.Settings, b.Settings, func(a, b *hub.Parameters) bool {
-			return a == b || (a != nil && b != nil && *a == *b)
-		})
-	})
+	return slices.EqualFunc(a.Profiles, b.Profiles, sameProfile)
+}
+
+func sameParameters(a, b *hub.Parameters) bool {
+	return a == b || (a != nil && b != nil && *a == *b)
+}
+
+func sameProfile(a, b hub.Profile) bool {
+	return a.ID == b.ID && a.Name == b.Name && maps.Equal(a.RapooInherit, b.RapooInherit) && maps.EqualFunc(a.Settings, b.Settings, sameParameters)
+}
+
+func (u *nativeUI) rawDirty(id string, device bool) bool {
+	matches := func(c uiEditContext) bool {
+		if device {
+			return c.device == id
+		}
+		return c.profile == id
+	}
+	for key := range u.parkedEdits {
+		if matches(key.uiEditContext) {
+			return true
+		}
+	}
+	for _, e := range u.edits {
+		if e.visible && e.text != e.model && matches(e.context) {
+			return true
+		}
+	}
+	return false
+}
+
+func (u *nativeUI) profileDirty(p hub.Profile) bool {
+	if !u.dirty {
+		return false
+	}
+	base, ok := u.draftBase.Find(p.ID)
+	return !ok || !sameProfile(p, base) || u.rawDirty(p.ID, false)
+}
+
+func (u *nativeUI) deviceDirty(d hub.Device) bool {
+	if !u.dirty {
+		return false
+	}
+	if u.rawDirty(d.ID, true) || u.config.DeviceNames[d.ID] != u.draftBase.DeviceNames[d.ID] ||
+		u.config.DeviceOpticalMod[d.ID] != u.draftBase.DeviceOpticalMod[d.ID] {
+		return true
+	}
+	key := hub.DeviceScope(d)
+	for _, p := range u.config.Profiles {
+		base, _ := u.draftBase.Find(p.ID)
+		if !sameParameters(base.Settings[key], p.Settings[key]) || base.RapooInherit[d.ID] != p.RapooInherit[d.ID] {
+			return true
+		}
+	}
+	return false
 }
 
 func sameBoolMap(a, b map[string]bool) bool {
@@ -159,7 +212,7 @@ func (u *nativeUI) syncDirty() {
 	for _, spec := range u.editSpecs {
 		// A raw edit can semantically equal the committed value even when
 		// the last collected draft differs. Preview without changing the model.
-		if raw, ok := u.editValue(spec.key); ok && raw != spec.value {
+		if raw, ok := u.editValue(spec.key); spec.key != "programFilter" && ok && raw != spec.value {
 			draft := hub.Clone(u.config)
 			if err := u.overlayEdits(&draft); err != nil {
 				u.dirty = true
@@ -194,14 +247,34 @@ func (u *nativeUI) collect() error {
 	return nil
 }
 
+// Keep the original immutable snapshot while the UI receives newer device
+// states. A worker must never sample the base revision after a file dialog.
+func (u *nativeUI) loadDraft() {
+	u.draftBase, u.draftRevision = u.state.Config, u.state.ConfigRevision
+	u.config = hub.Clone(u.draftBase)
+}
+
+func (u *nativeUI) draftSave() (hub.State, hub.Config) {
+	base := hub.State{Config: u.draftBase, ConfigRevision: u.draftRevision}
+	return base, hub.Clone(u.config)
+}
+
+func (u *nativeUI) requestReset() {
+	if len(u.parkedEdits) != 0 {
+		u.ask("重置所有更改？", "放弃更改", []string{"还有暂存的无效输入。重置会清除这些输入和所有未保存的更改。"}, u.discardEdits)
+		return
+	}
+	u.discardEdits()
+}
+
 func (u *nativeUI) discardEdits() {
 	if u.busy {
 		return
 	}
-	u.config = hub.Clone(u.state.Config)
+	u.loadDraft()
 	u.clearEditDrafts()
 	u.dirty, u.note, u.noteError = false, "", false
-	u.menuID = ""
+	u.menuID, u.copyTarget = "", ""
 	u.cancelDrag()
 	u.layout()
 }
@@ -224,7 +297,7 @@ func (u *nativeUI) parkInvalidEdits() {
 	}
 	for _, spec := range u.editSpecs {
 		e := u.findEdit(spec.key)
-		if !spec.enabled || e == nil || e.context != u.editContext(e.key) || e.model == e.text {
+		if spec.key == "programFilter" || !spec.enabled || e == nil || e.context != u.editContext(e.key) || e.model == e.text {
 			continue
 		}
 		u.parkEdit(e)

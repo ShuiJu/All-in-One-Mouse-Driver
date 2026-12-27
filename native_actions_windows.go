@@ -138,10 +138,10 @@ func mouseIdentityText(d *hub.Device) string {
 }
 
 func (u *nativeUI) displayName(d hub.Device) string {
-	if name := u.config.DeviceNames[d.ID]; name != "" {
-		return name
+	name := u.config.DeviceNames[d.ID]
+	if name == "" {
+		name = baseDeviceName(d)
 	}
-	name := baseDeviceName(d)
 	for _, other := range u.state.Devices {
 		if other.ID == d.ID {
 			continue
@@ -181,14 +181,14 @@ func (u *nativeUI) newProfile(duplicate bool) {
 	u.config.Profiles = append(u.config.Profiles, p)
 	u.editingProfile = p.ID
 	u.profilePage = (len(u.config.Profiles) - 1) / 5
-	u.saveCollected()
+	u.saveCollected(configOnly)
 }
 
 func (u *nativeUI) addProgram() {
 	if !u.readyToSave() {
 		return
 	}
-	c := hub.Clone(u.config)
+	base, c := u.draftSave()
 	u.work(func() error {
 		path, err := u.pickFile(false, "添加程序", "应用程序\x00*.exe\x00\x00", "exe")
 		if err != nil {
@@ -203,27 +203,46 @@ func (u *nativeUI) addProgram() {
 		if err := c.BindScoped(name, "", ""); err != nil {
 			return err
 		}
-		return u.engine.Update(c)
+		return u.engine.UpdateIfRevision(base, c)
 	}, "程序已添加")
+}
+
+type saveIntent uint8
+
+const (
+	configOnly saveIntent = iota
+	saveAndApply
+)
+
+// Only an explicit save on a parameter page can request a manual write.
+// Profile management and device renaming always use configOnly.
+func (u *nativeUI) parameterSaveIntent() saveIntent {
+	if !u.config.AutoEnabled && u.selectedDevice() != nil {
+		switch u.view {
+		case "performance", "parameters", "rt":
+			return saveAndApply
+		}
+	}
+	return configOnly
 }
 
 func (u *nativeUI) save() {
 	if u.readyToSave() {
-		u.saveCollected()
+		u.saveCollected(u.parameterSaveIntent())
 	}
 }
 
-func (u *nativeUI) saveCollected() {
+func (u *nativeUI) saveCollected(intent saveIntent) {
 	u.dirty = len(u.parkedEdits) != 0 || !equalDraft(u.config, u.state.Config)
-	c := hub.Clone(u.config)
+	base, c := u.draftSave()
 	deviceID, profileID := u.selected, u.profile().ID
-	apply := !c.AutoEnabled && deviceID != "" && u.view != "overview"
+	apply := intent == saveAndApply
 	success := "已保存"
 	if apply {
 		success = "已保存并应用到当前设备"
 	}
 	u.startWork(func() error {
-		if err := u.engine.Update(c); err != nil {
+		if err := u.engine.UpdateIfRevision(base, c); err != nil {
 			return err
 		}
 		if apply {
@@ -247,45 +266,42 @@ func (u *nativeUI) requireClean() bool {
 	return true
 }
 
-func (u *nativeUI) importLegacy(brand string) {
-	if !u.requireClean() {
-		return
-	}
-	u.work(func() error {
-		path, err := u.pickFile(false, "导入 "+strings.ToUpper(brand), "配置文件\x00*.conf\x00\x00", "conf")
-		if err != nil {
-			return err
-		}
-		return u.engine.ImportLegacy(brand, path)
-	}, "配置已导入")
-}
+func (u *nativeUI) importLegacy(brand string) { u.openImport(brand) }
+func (u *nativeUI) importConfig()             { u.openImport("") }
 
-func (u *nativeUI) importConfig() {
+func (u *nativeUI) openImport(brand string) {
 	if !u.requireClean() {
 		return
 	}
-	u.work(func() error {
-		path, err := u.pickFile(false, "导入配置", "配置文件\x00*.json\x00\x00", "json")
+	base, _ := u.draftSave()
+	u.runWork("正在读取配置…", func() uiWorkResult {
+		ext, title := "json", "导入配置"
+		if brand != "" {
+			ext, title = "conf", "导入 "+strings.ToUpper(brand)+" 配置"
+		}
+		path, err := u.pickFile(false, title, "配置文件\x00*."+ext+"\x00\x00", ext)
 		if err != nil {
-			return err
+			return uiWorkResult{note: err.Error(), failed: true}
 		}
 		info, err := os.Stat(path)
+		if err != nil || info.Size() > 1024*1024 {
+			return uiWorkResult{note: "无法读取文件或文件超过 1 MB", failed: true}
+		}
+		var source hub.Config
+		if brand != "" {
+			source, err = hub.LegacySource(base.Config, brand, path)
+		} else {
+			var data []byte
+			data, err = os.ReadFile(path)
+			if err == nil {
+				source, err = hub.DecodeConfig(data)
+			}
+		}
 		if err != nil {
-			return err
+			return uiWorkResult{note: "配置文件无效，请检查格式和参数", failed: true}
 		}
-		if info.Size() > 1024*1024 {
-			return fmt.Errorf("配置文件超过 1 MB")
-		}
-		data, err := os.ReadFile(path)
-		if err != nil {
-			return err
-		}
-		c, err := hub.DecodeConfig(data)
-		if err != nil {
-			return err
-		}
-		return u.engine.ReplaceConfig(c)
-	}, "配置已导入")
+		return uiWorkResult{preview: newImport(base, source)}
+	})
 }
 
 func (u *nativeUI) exportConfig() {

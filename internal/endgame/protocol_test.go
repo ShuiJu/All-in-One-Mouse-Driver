@@ -5,6 +5,8 @@ import (
 	"errors"
 	"testing"
 	"time"
+
+	"mousehub/internal/platform"
 )
 
 // A profile with deliberately non-default CPI/filter bytes catches accidental
@@ -167,20 +169,20 @@ func TestApplyRequiresSuccessfulReadbackAndDoesNotRetryWrites(t *testing.T) {
 	raw := fixtureProfile()
 	want := Settings{Poll: 4000, LOD: 10, ForceMaxFPS: true, DeepSleep: 3}
 	s := &scriptedTransport{replies: [][]byte{mouseResponse(), profileResponse(raw), response(0xa1, 64, 1), profileResponse(raw)}}
-	if err := deviceProtocol(DeviceInfo{PID: WiredPID}, s, noPause).applySettings(want); err == nil {
-		t.Fatal("ack without changed readback accepted")
+	if err := deviceProtocol(DeviceInfo{PID: WiredPID}, s, noPause).applySettings(want); platform.HIDKind(err) != platform.HIDVerification {
+		t.Fatalf("ack without changed readback: %v", err)
 	}
 	if len(s.sent) != 4 || s.sent[2][1] != 0x15 {
 		t.Fatalf("unexpected commands: %x", s.sent)
 	}
 	s = &scriptedTransport{replies: [][]byte{mouseResponse(), response(0xa0, 0x411, 3), response(0xa0, 0x411, 3), response(0xa0, 0x411, 3)}}
-	if err := deviceProtocol(DeviceInfo{PID: WiredPID}, s, noPause).applySettings(want); err == nil || len(s.sent) != 2 {
+	if err := deviceProtocol(DeviceInfo{PID: WiredPID}, s, noPause).applySettings(want); platform.HIDKind(err) != platform.HIDTimeout || len(s.sent) != 2 {
 		t.Fatal("busy read caused write or success")
 	}
 	for _, bad := range [][]byte{response(0xa0, 12, 1), response(0xa2, 0x411, 1), response(0xa0, 0x411, 0)} {
 		s = &scriptedTransport{replies: [][]byte{mouseResponse(), bad}}
-		if err := deviceProtocol(DeviceInfo{PID: WiredPID}, s, noPause).applySettings(want); err == nil || len(s.sent) != 2 {
-			t.Fatal("invalid profile accepted")
+		if err := deviceProtocol(DeviceInfo{PID: WiredPID}, s, noPause).applySettings(want); platform.HIDKind(err) != platform.HIDProtocol || len(s.sent) != 2 {
+			t.Fatalf("invalid profile: %v", err)
 		}
 	}
 	s = &scriptedTransport{failSet: true}

@@ -4,6 +4,7 @@ package moondrop
 import (
 	"errors"
 	"fmt"
+	"mousehub/internal/platform"
 	"strings"
 	"time"
 )
@@ -30,9 +31,9 @@ const (
 	commandGap    = 50 * time.Millisecond
 )
 
-var ErrHeadsetOffline = errors.New("耳机离线或未连接")
-var errTimeout = errors.New("HID I/O 超时")
-var errWriteTimeout = errors.New("HID 写入超时")
+var ErrHeadsetOffline = platform.HIDTransport.Errorf("耳机离线或未连接")
+var errTimeout = platform.HIDTimeout.Errorf("HID I/O 超时")
+var errWriteTimeout = platform.HIDTimeout.Errorf("HID 写入超时")
 
 type DeviceInfo struct {
 	Path, ContainerID                               string
@@ -62,6 +63,7 @@ type Settings struct {
 }
 
 type Snapshot struct {
+	LinkOnly bool // Link confirmed without a full inspection.
 	Online   bool
 	Firmware string
 	Battery  *int
@@ -74,9 +76,10 @@ type transport interface {
 }
 
 type protocol struct {
-	io    transport
-	sleep func(time.Duration)
-	now   func() time.Time
+	optional func() bool // Set only for optional queries after the online check.
+	io       transport
+	sleep    func(time.Duration)
+	now      func() time.Time
 }
 
 func (p protocol) send(op, cmd byte, payload ...byte) error {
@@ -94,6 +97,9 @@ func (p protocol) send(op, cmd byte, payload ...byte) error {
 }
 
 func (p protocol) query(cmd byte, size int) ([]byte, error) {
+	if p.optional != nil && !p.optional() {
+		return nil, errInspectionEnded
+	}
 	defer p.sleep(commandGap)
 	if err := p.send(opRead, cmd); err != nil {
 		return nil, err
@@ -117,7 +123,7 @@ func (p protocol) query(cmd byte, size int) ([]byte, error) {
 		}
 		length := int(frame[3])
 		if n != reportSize || length > reportSize-4 || (size >= 0 && length != size) || (size < -1 && length < -size) || length == 0 {
-			return nil, fmt.Errorf("HID 命令 0x%02X 的响应长度错误（报告 %d，载荷 %d）", cmd, n, length)
+			return nil, platform.HIDProtocol.Errorf("HID 命令 0x%02X 的响应长度错误（报告 %d，载荷 %d）", cmd, n, length)
 		}
 		return frame[4 : 4+length], nil
 	}
@@ -173,15 +179,29 @@ func (p protocol) settings() (s Settings, rawGain byte, err error) {
 	return s, gain, errors.Join(encErr, swErr, gainErr)
 }
 
-func (p protocol) inspect() (s Snapshot, err error) {
+var errInspectionEnded = errors.New("headset inspection ended")
+
+func (p protocol) inspect() (Snapshot, error) { return p.observe(nil) }
+
+// The online reply is essential for auto switching. Further reads are
+// optional. The write and verification paths never install this gate.
+func (p protocol) observe(eligible func() bool) (s Snapshot, err error) {
 	if err := p.online(); err != nil {
 		return s, err
 	}
 	s.Online = true
+	if eligible != nil && !eligible() {
+		s.LinkOnly = true
+		return s, nil
+	}
+	p.optional = eligible
 	var fwErr, batteryErr, settingsErr error
 	s.Firmware, fwErr = p.firmware()
 	s.Battery, batteryErr = p.battery()
 	s.Settings, _, settingsErr = p.settings()
+	if eligible != nil && !eligible() {
+		return Snapshot{Online: true, LinkOnly: true}, nil
+	}
 	return s, errors.Join(fwErr, batteryErr, settingsErr)
 }
 
@@ -196,9 +216,9 @@ func (p protocol) apply(d DeviceInfo, s Settings) error {
 	raw := byte(max(0, min(MaxMicGain, s.MicGain)) * 10)
 	if s.MicENC && !current.ENCSupported || (s.MicGainEnabled || raw != 0) && !current.GainSupported {
 		if d.PID == GM01ProPID {
-			return errors.New("当前耳机固件不支持所选麦克风设置，请升级耳机固件（GM01 Pro：双麦降噪需 1.5.3+，数字增益需 1.5.8+）")
+			return platform.HIDUnsupported.Errorf("当前耳机固件不支持所选麦克风设置，请升级耳机固件（GM01 Pro：双麦降噪需 1.5.3+，数字增益需 1.5.8+）")
 		}
-		return errors.New("当前耳机固件不支持所选麦克风设置，请升级耳机固件至 1.5.0+")
+		return platform.HIDUnsupported.Errorf("当前耳机固件不支持所选麦克风设置，请升级耳机固件至 1.5.0+")
 	}
 	if current.ENCSupported && current.MicENC != s.MicENC {
 		if err := p.set(cmdENC, asByte(s.MicENC), 80*time.Millisecond); err != nil {
@@ -242,7 +262,7 @@ func (p protocol) verify(cmd, want byte) error {
 		got = asByte(got != 0)
 	}
 	if got != want {
-		return fmt.Errorf("HID 命令 0x%02X 回读不一致：写入 %d，读回 %d", cmd, want, got)
+		return platform.HIDVerification.Errorf("HID 命令 0x%02X 回读不一致：写入 %d，读回 %d", cmd, want, got)
 	}
 	return nil
 }

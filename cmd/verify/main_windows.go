@@ -2,7 +2,6 @@ package main
 
 import (
 	"encoding/json"
-	"errors"
 	"flag"
 	"fmt"
 	"os"
@@ -13,13 +12,7 @@ import (
 	"mousehub/internal/rapoo"
 )
 
-type result struct {
-	Name     string
-	Baseline *hub.Parameters
-	Steps    []string
-	Error    string
-	Restored bool
-}
+type result = hub.VerificationRecord
 
 func rapooCases(exhaustive bool, pid uint16) []hub.Parameters {
 	minLOD := rapoo.MinLOD(pid)
@@ -53,6 +46,78 @@ func rapooCases(exhaustive bool, pid uint16) []hub.Parameters {
 	return cases
 }
 
+func writeCases(d hub.Device, base hub.Parameters, exhaustive bool) []hub.Parameters {
+	var cases []hub.Parameters
+	switch d.Brand {
+	case "rapoo":
+		return rapooCases(exhaustive, d.MousePID)
+	case "vaxee":
+		cases = []hub.Parameters{{Mode: "standard", Poll: 1000, Trajectory: "smooth"}, {Mode: "standard", Poll: 1000, MotionSync: true, Trajectory: "stable"}, {Mode: "competitive", Poll: 2000, Trajectory: "smooth"}, {Mode: "competitive", Poll: 4000, MotionSync: true, Trajectory: "stable"}}
+	case "lamzu":
+		cases = []hub.Parameters{{Mode: "office", Poll: 1000, Sleep: 30}, {Mode: "speed", Poll: 2000, MotionSync: true, Sleep: 60}, {Mode: "20000fps", Poll: 4000, Sleep: 300}, {Mode: "20000fps", Poll: 8000, MotionSync: true, Sleep: 600}}
+	case "endgame":
+		cases = []hub.Parameters{
+			{Mode: "standard", Poll: 1000, LOD: base.LOD, PowerSaving: 1, DeepSleep: 2},
+			{Mode: "competitive", Poll: 4000, LOD: base.LOD, DeepSleep: 3},
+			{Mode: "standard", Poll: 2000, LOD: base.LOD, MotionSync: true, DeepSleep: 120},
+		}
+	default:
+		return nil
+	}
+	if exhaustive {
+		cases = nil
+		if d.Brand == "lamzu" {
+			for _, mode := range []string{"office", "speed", "20000fps"} {
+				for _, poll := range []int{1000, 2000, 4000, 8000} {
+					for _, ms := range []bool{false, true} {
+						cases = append(cases, hub.Parameters{Mode: mode, Poll: poll, MotionSync: ms, Sleep: 600})
+					}
+				}
+			}
+			cases = append(cases, hub.Parameters{Mode: "office", Poll: 1000, Sleep: 1800})
+		} else if d.Brand == "endgame" {
+			lods := []int{7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17}
+			if d.GlassMode {
+				lods = []int{10, 20}
+			}
+			for _, lod := range lods {
+				for _, poll := range []int{125, 1000, 2000, 4000} {
+					for _, mode := range []string{"standard", "competitive"} {
+						for _, ms := range []bool{false, true} {
+							cases = append(cases, hub.Parameters{Mode: mode, Poll: poll, LOD: lod, MotionSync: ms, DeepSleep: 3})
+						}
+					}
+				}
+			}
+			cases = append(cases, hub.Parameters{Mode: "standard", Poll: 1000, LOD: base.LOD, PowerSaving: 120, DeepSleep: 0})
+		} else if d.Brand == "vaxee" {
+			for _, mode := range []string{"standard", "competitive"} {
+				for _, poll := range []int{1000, 2000, 4000} {
+					if mode == "standard" && poll > 1000 {
+						continue
+					}
+					for _, ms := range []bool{false, true} {
+						for _, traj := range []string{"smooth", "stable"} {
+							cases = append(cases, hub.Parameters{Mode: mode, Poll: poll, MotionSync: ms, Trajectory: traj})
+						}
+					}
+				}
+			}
+		}
+	}
+	if d.Brand == "lamzu" && d.TrajectorySupported {
+		withTrajectory := make([]hub.Parameters, 0, len(cases)*2)
+		for _, p := range cases {
+			for _, trajectory := range []string{"smooth", "stable"} {
+				p.Trajectory = trajectory
+				withTrajectory = append(withTrajectory, p)
+			}
+		}
+		cases = withTrajectory
+	}
+	return cases
+}
+
 func main() {
 	os.Exit(run())
 }
@@ -63,21 +128,29 @@ func run() int {
 	output := flag.String("out", "research/hardware-verification.json", "Evidence output file")
 	brand := flag.String("brand", "", "Limit verification to one brand (lamzu/vaxee/endgame/rapoo)")
 	flag.Parse()
-	for name := range platform.LegacyProcesses() {
+	if *write && *brand != "" && len(writeCases(hub.Device{Brand: *brand}, hub.Parameters{}, false)) == 0 {
+		fmt.Fprintln(os.Stderr, "No write verification matrix for", *brand)
+		return 1
+	}
+	conflicts := platform.LegacyProcesses()
+	for name := range conflicts {
 		if *brand == "" || *brand == name {
 			fmt.Printf("Exit the %s configuration tool before testing\n", name)
 			return 1
 		}
 	}
 	hw := hub.WindowsHardware{}
-	devices, err := hw.Discover()
+	devices, err := hw.Discover(conflicts)
 	if err != nil {
 		fmt.Println(err)
+		if *write {
+			return 1
+		}
 	}
-	if *brand != "" {
+	if *brand != "" || *write {
 		selected := devices[:0]
 		for _, d := range devices {
-			if d.Brand == *brand {
+			if (*brand == "" || d.Brand == *brand) && (!*write || len(writeCases(d, hub.Parameters{}, false)) > 0) {
 				selected = append(selected, d)
 			}
 		}
@@ -94,12 +167,15 @@ func run() int {
 		}
 		return true
 	}
+	if len(devices) == 0 && *write {
+		fmt.Fprintln(os.Stderr, "No eligible mouse for write verification")
+		return 1
+	}
 	if len(devices) == 0 && !save() {
 		return 1
 	}
 	for _, d := range devices {
-		r := result{Name: d.Name}
-		base, err := hw.ReadSettings(d)
+		r, err := hw.CaptureBaseline(d)
 		if err != nil {
 			r.Error = "baseline unavailable: " + err.Error()
 			results = append(results, r)
@@ -109,7 +185,7 @@ func run() int {
 			ok = false
 			continue
 		}
-		r.Baseline = &base
+		base := *r.Baseline
 		if !*write {
 			r.Steps = append(r.Steps, "read-only baseline captured")
 			results = append(results, r)
@@ -118,8 +194,8 @@ func run() int {
 			}
 			continue
 		}
-		if d.Brand == "vaxee" && base.Poll == 500 {
-			r.Error = "500 Hz baseline cannot yet be restored by the supported writer"
+		if err := r.ValidateForWrite(d); err != nil {
+			r.Error = "baseline cannot be restored: " + err.Error()
 			results = append(results, r)
 			if !save() {
 				return 1
@@ -133,29 +209,10 @@ func run() int {
 			return 1
 		}
 		index := len(results) - 1
-		var restoreModes func() error
-		if d.Brand == "rapoo" {
-			restoreModes, err = hw.PreserveRapooModes(d)
-			if err != nil {
-				results[index].Error = "mode bank unavailable: " + err.Error()
-				ok = false
-				if !save() {
-					return 1
-				}
-				continue
-			}
-		}
+		cases := writeCases(d, base, *exhaustive)
 		func() {
 			defer func() {
-				restoreErr := hw.Apply(d, base)
-				if restoreModes != nil {
-					restoreErr = errors.Join(restoreErr, restoreModes())
-					actual, err := hw.ReadSettings(d)
-					restoreErr = errors.Join(restoreErr, err)
-					if err == nil && actual != base {
-						restoreErr = errors.Join(restoreErr, fmt.Errorf("readback %+v, want %+v", actual, base))
-					}
-				}
+				restoreErr := hw.ApplyVerification(d, r, nil)
 				results[index].Restored = restoreErr == nil
 				if restoreErr != nil {
 					results[index].Error += " RESTORE FAILED: " + restoreErr.Error()
@@ -163,74 +220,9 @@ func run() int {
 				}
 				save()
 			}()
-			cases := []hub.Parameters{{Mode: "standard", Poll: 1000, Trajectory: "smooth"}, {Mode: "standard", Poll: 1000, MotionSync: true, Trajectory: "stable"}, {Mode: "competitive", Poll: 2000, Trajectory: "smooth"}, {Mode: "competitive", Poll: 4000, MotionSync: true, Trajectory: "stable"}}
-			if d.Brand == "lamzu" {
-				cases = []hub.Parameters{{Mode: "office", Poll: 1000, Sleep: 30}, {Mode: "speed", Poll: 2000, MotionSync: true, Sleep: 60}, {Mode: "20000fps", Poll: 4000, Sleep: 300}, {Mode: "20000fps", Poll: 8000, MotionSync: true, Sleep: 600}}
-			}
-			if d.Brand == "endgame" {
-				cases = []hub.Parameters{
-					{Mode: "standard", Poll: 1000, LOD: base.LOD, PowerSaving: 1, DeepSleep: 2},
-					{Mode: "competitive", Poll: 4000, LOD: base.LOD, DeepSleep: 3},
-					{Mode: "standard", Poll: 2000, LOD: base.LOD, MotionSync: true, DeepSleep: 120},
-				}
-			}
-			if *exhaustive {
-				cases = nil
-				if d.Brand == "lamzu" {
-					for _, mode := range []string{"office", "speed", "20000fps"} {
-						for _, poll := range []int{1000, 2000, 4000, 8000} {
-							for _, ms := range []bool{false, true} {
-								cases = append(cases, hub.Parameters{Mode: mode, Poll: poll, MotionSync: ms, Sleep: 600})
-							}
-						}
-					}
-					cases = append(cases, hub.Parameters{Mode: "office", Poll: 1000, Sleep: 1800})
-				} else if d.Brand == "endgame" {
-					lods := []int{7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17}
-					if d.GlassMode {
-						lods = []int{10, 20}
-					}
-					for _, lod := range lods {
-						for _, poll := range []int{125, 1000, 2000, 4000} {
-							for _, mode := range []string{"standard", "competitive"} {
-								for _, ms := range []bool{false, true} {
-									cases = append(cases, hub.Parameters{Mode: mode, Poll: poll, LOD: lod, MotionSync: ms, DeepSleep: 3})
-								}
-							}
-						}
-					}
-					cases = append(cases, hub.Parameters{Mode: "standard", Poll: 1000, LOD: base.LOD, PowerSaving: 120, DeepSleep: 0})
-				} else {
-					for _, mode := range []string{"standard", "competitive"} {
-						for _, poll := range []int{1000, 2000, 4000} {
-							if mode == "standard" && poll > 1000 {
-								continue
-							}
-							for _, ms := range []bool{false, true} {
-								for _, traj := range []string{"smooth", "stable"} {
-									cases = append(cases, hub.Parameters{Mode: mode, Poll: poll, MotionSync: ms, Trajectory: traj})
-								}
-							}
-						}
-					}
-				}
-			}
-			if d.Brand == "rapoo" {
-				cases = rapooCases(*exhaustive, d.MousePID)
-			}
-			if d.Brand == "lamzu" && d.TrajectorySupported {
-				withTrajectory := make([]hub.Parameters, 0, len(cases)*2)
-				for _, p := range cases {
-					for _, trajectory := range []string{"smooth", "stable"} {
-						p.Trajectory = trajectory
-						withTrajectory = append(withTrajectory, p)
-					}
-				}
-				cases = withTrajectory
-			}
 			wantRF, wantProtocol := base.RFPower, base.RadioProtocol
 			for _, p := range cases {
-				if err := hw.Apply(d, p); err != nil {
+				if err := hw.ApplyVerification(d, r, &p); err != nil {
 					results[index].Error = err.Error()
 					ok = false
 					return

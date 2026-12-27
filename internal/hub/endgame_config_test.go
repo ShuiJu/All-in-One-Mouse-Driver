@@ -177,6 +177,7 @@ func TestEndgameMouseActivityRecoversCachedDevice(t *testing.T) {
 	if len(hw.writes) != 4 || !e.NeedsRecovery() {
 		t.Fatalf("sleeping device wrote or was not queued for recovery: writes=%v recovery=%v", hw.writes, e.NeedsRecovery())
 	}
+	hw.devices[len(hw.devices)-1].IdentityStatus = IdentityCurrent // fresh reply on activity
 	before := e.Counters()
 	if !e.NotifyMouseActivity(path, "") {
 		t.Fatal("matching Endgame activity was not accepted")
@@ -215,6 +216,7 @@ func TestEndgameStatusRefreshFailureQueuesActivityRecovery(t *testing.T) {
 	e.Tick()
 	hw := &endgameReadbackHardware{fakeHardware: base, readErr: errors.New("mouse sleeping")}
 	e.hw = hw
+	activateWindow(e)
 	e.RefreshDevices()
 	e.step(false)
 	if !e.NeedsRecovery() {
@@ -232,5 +234,47 @@ func TestEndgameStatusRefreshFailureQueuesActivityRecovery(t *testing.T) {
 	}
 	if e.NeedsRecovery() {
 		t.Fatal("successful status-refresh recovery remained pending")
+	}
+}
+
+type endgameObservationHardware struct {
+	*fakeHardware
+	reads int
+}
+
+func (h *endgameObservationHardware) ReadSettings(d Device) (Parameters, error) {
+	h.reads++
+	return d.observation, nil
+}
+
+func TestEndgameDiscoveryObservationAvoidsRedundantRefreshRead(t *testing.T) {
+	base := &fakeHardware{devices: []Device{{
+		ID: "op1w-observed", Brand: "endgame", Name: "OP1w 4K v2",
+		MouseModel: "OP1w 4K v2", IdentityStatus: IdentityCurrent,
+		path:      `\\?\hid#vid_3367&pid_1984#op1w-observed`,
+		GlassMode: true, observation: Parameters{Mode: "standard", Poll: 1000, LOD: 10, PowerSaving: 1, DeepSleep: 2}, observationValid: true,
+	}}}
+	hw := &endgameObservationHardware{fakeHardware: base}
+	e, err := NewEngine(t.TempDir()+"\\config.json", hw, func() (string, error) { return "notepad.exe", nil }, func() map[string]bool { return map[string]bool{} })
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.Tick()
+	if hw.reads != 0 || len(base.writes) != 1 {
+		t.Fatalf("initial discovery unexpectedly read settings=%d or skipped apply writes=%v", hw.reads, base.writes)
+	}
+	activateWindow(e)
+	e.RefreshDevices()
+	e.step(false)
+	if hw.reads != 0 {
+		t.Fatalf("fresh Endgame discovery observation caused %d redundant settings reads", hw.reads)
+	}
+	if got := e.Snapshot().Devices[0]; got.GlassMode != true || got.Applied == nil || got.Applied.Poll != 1000 {
+		t.Fatalf("observation was not retained: %+v", got)
+	}
+	e.DevicesChanged()
+	e.step(false)
+	if d := e.Snapshot().Devices[0]; d.Battery == nil || *d.Battery != 75 || d.Charging == nil || d.IsCharging() || hw.batteries != 1 {
+		t.Fatalf("settings-only rescan lost or repolled the battery: %+v queries=%d", d, hw.batteries)
 	}
 }

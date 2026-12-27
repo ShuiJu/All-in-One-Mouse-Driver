@@ -21,11 +21,11 @@ func TestHomeDeviceTitleHierarchy(t *testing.T) {
 		},
 		{
 			name: "Endgame default", brand: "endgame", model: endgame, defaultName: endgame,
-			wantTitle: endgame, wantSubtitle: "当前生效 · 游戏配置", wantCard: "Endgame Gear", wantConnected: "1",
+			wantTitle: endgame, wantSubtitle: "目标配置 · 日常配置", wantCard: "Endgame Gear", wantConnected: "1",
 		},
 		{
 			name: "VAXEE default", brand: "vaxee", model: vaxee, defaultName: vaxee,
-			wantTitle: vaxee, wantSubtitle: "当前生效 · 游戏配置", wantCard: "VAXEE", wantConnected: "1",
+			wantTitle: vaxee, wantSubtitle: "目标配置 · 日常配置", wantCard: "VAXEE", wantConnected: "1",
 		},
 		{
 			name: "custom name", brand: "endgame", model: endgame, defaultName: endgame, alias: "我的鼠标",
@@ -33,15 +33,15 @@ func TestHomeDeviceTitleHierarchy(t *testing.T) {
 		},
 		{
 			name: "online receiver prefers mouse model", brand: "lamzu", model: "LAMZU INCA", defaultName: "LAMZU 8K Receiver",
-			wantTitle: "LAMZU INCA", wantSubtitle: "当前生效 · 游戏配置", wantCard: "LAMZU", wantConnected: "1",
+			wantTitle: "LAMZU INCA", wantSubtitle: "目标配置 · 日常配置", wantCard: "LAMZU", wantConnected: "1",
 		},
 		{
 			name: "alias contains model", brand: "endgame", model: endgame, defaultName: endgame, alias: "我的 op1w 4k V2",
-			wantTitle: "我的 op1w 4k V2", wantSubtitle: "当前生效 · 游戏配置", wantCard: "Endgame Gear", wantConnected: "1",
+			wantTitle: "我的 op1w 4k V2", wantSubtitle: "目标配置 · 日常配置", wantCard: "Endgame Gear", wantConnected: "1",
 		},
 		{
 			name: "QA name contains model", brand: "endgame", model: endgame, defaultName: "Endgame Gear " + endgame,
-			wantTitle: endgame, wantSubtitle: "当前生效 · 游戏配置", wantCard: "Endgame Gear", wantConnected: "1",
+			wantTitle: endgame, wantSubtitle: "目标配置 · 日常配置", wantCard: "Endgame Gear", wantConnected: "1",
 		},
 		{
 			name: "sleeping with cached model", brand: "vaxee", model: vaxee, defaultName: vaxee, identityStatus: hub.IdentityCached,
@@ -53,7 +53,7 @@ func TestHomeDeviceTitleHierarchy(t *testing.T) {
 		},
 		{
 			name: "brand matches both title and model", brand: "vaxee", model: "VAXEE", defaultName: "VAXEE",
-			wantTitle: "VAXEE", wantSubtitle: "当前生效 · 游戏配置", wantConnected: "1",
+			wantTitle: "VAXEE", wantSubtitle: "目标配置 · 日常配置", wantConnected: "1",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -169,16 +169,11 @@ func TestOverviewDeviceDetailsAndRenameControl(t *testing.T) {
 	u.config.DeviceNames[d.ID] = "自定义鼠标"
 	d.IdentityCode = "PID 0x1984"
 	d.Profile = "game"
+	d.Applied = nil
 	d.Status = "已应用"
 	u.layout()
-	want := [4]uiDeviceDetail{
-		{"硬件型号", "OP1w 4K v2"},
-		{"硬件标识", "PID 0x1984"},
-		{"生效配置", "游戏配置"},
-		{"运行状态", "已应用"},
-	}
-	if got := u.text.overviewDetails; got != want {
-		t.Errorf("overview details = %+v; want %+v", got, want)
+	if u.text.model != "OP1w 4K v2" || u.text.hardware.target != "日常配置" || u.text.hardware.status != "未读回当前设置" {
+		t.Fatalf("overview confused stale profile and readback: %+v", u.text.hardware)
 	}
 	if u.text.deviceTitle != "自定义鼠标" || len(u.editSpecs) != 1 || u.editSpecs[0].key != "deviceName" || u.editSpecs[0].value != "自定义鼠标" {
 		t.Fatalf("overview did not present the existing custom name: title %q, inputs %+v", u.text.deviceTitle, u.editSpecs)
@@ -186,12 +181,6 @@ func TestOverviewDeviceDetailsAndRenameControl(t *testing.T) {
 	hitCenter(t, u, "edit:deviceName")
 	hitCenter(t, u, "header:save")
 
-	d.IdentityCode, d.Status = "", ""
-	u.layout()
-	want[1].value, want[3].value = d.ID, "已连接"
-	if got := u.text.overviewDetails; got != want {
-		t.Errorf("overview fallback details = %+v; want %+v", got, want)
-	}
 }
 
 func TestHomeHeadsetReadbackAndStandby(t *testing.T) {
@@ -215,8 +204,8 @@ func TestHomeHeadsetReadbackAndStandby(t *testing.T) {
 	d.Applied, d.Firmware, d.Battery = nil, "", nil
 	u.state.Config = hub.DefaultConfig()
 	u.layout()
-	if got, want := u.text.homeSummary, ([3]string{"原声拾音", "数字增益 +15 dB", "2.4G 无线"}); got != want {
-		t.Errorf("headset profile fallback = %q; want %q", got, want)
+	if got, want := u.text.homeSummary, ([3]string{"双麦降噪 —", "数字增益 —", "2.4G 无线"}); got != want {
+		t.Errorf("headset without readback = %q; want %q", got, want)
 	}
 	if u.text.batteryPercent != "电量未知" || u.text.batteryCharge != "" {
 		t.Errorf("unknown headset battery = %q / %q", u.text.batteryPercent, u.text.batteryCharge)
@@ -236,13 +225,13 @@ func TestOverviewHeadsetFirmware(t *testing.T) {
 	u := uiFixture("overview", "moondrop")
 	u.state.Devices = []hub.Device{{ID: "headset", Brand: "moondrop", Name: "MOONDROP GM01", IdentityStatus: hub.IdentityUnavailable}}
 	u.layout()
-	if got := u.text.overviewDetails[0]; got != (uiDeviceDetail{"硬件型号", "MOONDROP GM01"}) {
+	if got := u.text.model; got != "MOONDROP GM01" {
 		t.Errorf("headset without known firmware: %+v", got)
 	}
 	d := &u.state.Devices[0]
 	d.IdentityStatus, d.MouseModel, d.Firmware = hub.IdentityCached, "MOONDROP GM01", "1.5.0"
 	u.layout()
-	if got := u.text.overviewDetails[0]; got != (uiDeviceDetail{"硬件型号", "MOONDROP GM01 · 固件 v1.5.0"}) {
+	if got := u.text.model; got != "MOONDROP GM01 · 固件 v1.5.0" {
 		t.Errorf("headset with cached firmware: %+v", got)
 	}
 }

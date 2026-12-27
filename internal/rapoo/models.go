@@ -1,6 +1,8 @@
 package rapoo
 
-import "fmt"
+import (
+	"mousehub/internal/platform"
+)
 
 const (
 	VID        = 0x24ae
@@ -34,7 +36,9 @@ func modelFor(pid uint16) modelKind {
 	if pid == PIDVT2RT {
 		return vt2rtModel
 	}
-	return vt3sModel
+	m := vt3sModel
+	m.optical = SupportsOpticalMod(pid)
+	return m
 }
 
 // MinLOD returns the lowest supported LOD in tenths of a millimetre.
@@ -58,6 +62,7 @@ type block struct {
 }
 
 type layout struct {
+	slot                                        byte
 	poll, modes, lod, sync, sleep, rf, protocol block
 	rt                                          *rtLayout
 	optical                                     *opticalLayout
@@ -109,10 +114,11 @@ func layoutFor(m modelKind, command exchange) (layout, error) {
 		return layout{}, err
 	}
 	if int(current[0]) >= len(vt2rtBases) {
-		return layout{}, fmt.Errorf("%s 返回未知配置槽 %d", m.display, current[0])
+		return layout{}, platform.HIDProtocol.Errorf("%s 返回未知配置槽 %d", m.display, current[0])
 	}
 	base := vt2rtBases[current[0]]
 	l := layout{
+		slot: current[0],
 		poll: block{base + 0x280, 4, "回报率"}, modes: block{base + 0x2dc, 8, "性能模式"},
 		lod: block{base + 0x284, 4, "LOD"}, sync: block{base + 0x285, 4, "移动同步"},
 		sleep: block{base + 0x2c2, 4, "休眠"}, rf: block{base + 0x2d8, 4, "无线射频策略"},
@@ -161,7 +167,7 @@ func (b block) write(command exchange, display string, data [8]byte) error {
 		return err
 	}
 	if actual != data {
-		return fmt.Errorf("%s %s读回 %x，预期 %x", display, b.name, actual[:b.size], data[:b.size])
+		return platform.HIDVerification.Errorf("%s %s读回 %x，预期 %x", display, b.name, actual[:b.size], data[:b.size])
 	}
 	return nil
 }

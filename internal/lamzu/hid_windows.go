@@ -13,25 +13,17 @@ import (
 	"unsafe"
 )
 
-type GUID struct {
-	Data1 uint32
-	Data2 uint16
-	Data3 uint16
-	Data4 [8]byte
-}
+var packetDumpDiagnostics bool
+
+// SetPacketDumpDiagnostics enables the opt-in LAMZU packet prefix log. The
+// default keeps normal profile switches free of formatting and disk writes.
+func SetPacketDumpDiagnostics(enabled bool) { packetDumpDiagnostics = enabled }
 
 type HIDD_ATTRIBUTES struct {
 	Size      uint32
 	VendorID  uint16
 	ProductID uint16
 	Version   uint16
-}
-
-type SP_DEVICE_INTERFACE_DATA struct {
-	CbSize             uint32
-	InterfaceClassGuid GUID
-	Flags              uint32
-	Reserved           uintptr
 }
 
 type HIDP_CAPS struct {
@@ -53,24 +45,14 @@ type HIDP_CAPS struct {
 	NumberFeatureDataIndices  uint16
 }
 
-const ERROR_NO_MORE_ITEMS syscall.Errno = 259
 const HIDP_STATUS_SUCCESS uint32 = 0x00110000
 
 var (
-	setupapiHID = syscall.NewLazyDLL("setupapi.dll")
-	hidDLLHID   = syscall.NewLazyDLL("hid.dll")
-	k32HID      = syscall.NewLazyDLL("kernel32.dll")
+	hidDLLHID = syscall.NewLazyDLL("hid.dll")
+	k32HID    = syscall.NewLazyDLL("kernel32.dll")
 
-	procSetupDiGetClassDevsW_HID             = setupapiHID.NewProc("SetupDiGetClassDevsW")
-	procSetupDiEnumDeviceInterfaces_HID      = setupapiHID.NewProc("SetupDiEnumDeviceInterfaces")
-	procSetupDiGetDeviceInterfaceDetailW_HID = setupapiHID.NewProc("SetupDiGetDeviceInterfaceDetailW")
-	procSetupDiDestroyDeviceInfoList_HID     = setupapiHID.NewProc("SetupDiDestroyDeviceInfoList")
-
-	procHidDGetHidGuid_HID    = hidDLLHID.NewProc("HidD_GetHidGuid")
 	procHidDGetAttributes_HID = hidDLLHID.NewProc("HidD_GetAttributes")
 
-	procHidDSetFeature_HID        = hidDLLHID.NewProc("HidD_SetFeature")
-	procHidDGetFeature_HID        = hidDLLHID.NewProc("HidD_GetFeature")
 	procHidDGetPreparsedData_HID  = hidDLLHID.NewProc("HidD_GetPreparsedData")
 	procHidDFreePreparsedData_HID = hidDLLHID.NewProc("HidD_FreePreparsedData")
 	procHidPGetCaps_HID           = hidDLLHID.NewProc("HidP_GetCaps")
@@ -80,9 +62,6 @@ var (
 )
 
 const (
-	DIGCF_PRESENT         = 0x00000002
-	DIGCF_DEVICEINTERFACE = 0x00000010
-
 	GENERIC_READ  = 0x80000000
 	GENERIC_WRITE = 0x40000000
 
@@ -93,15 +72,6 @@ const (
 
 	lamzuCommandInterval = 100 * time.Millisecond
 )
-
-func detailCbSizeW() uint32 {
-	if unsafe.Sizeof(uintptr(0)) == 8 {
-		return 8
-	}
-	return 6
-}
-
-const detailDevicePathOffset = 4
 
 type LamzuDeviceInfo struct {
 	Path        string
@@ -140,7 +110,7 @@ func openHIDPath(path string) (syscall.Handle, error) {
 	if h2 != 0 && h2 != uintptr(syscall.InvalidHandle) {
 		return syscall.Handle(h2), nil
 	}
-	return 0, fmt.Errorf("CreateFileW failed: %s: %w", path, err)
+	return 0, platform.HIDTransport.Errorf("CreateFileW failed: %s: %w", path, err)
 }
 
 func openHIDPathForQuery(path string) (syscall.Handle, error) {
@@ -160,31 +130,17 @@ func openHIDPathForQuery(path string) (syscall.Handle, error) {
 	if h != 0 && h != uintptr(syscall.InvalidHandle) {
 		return syscall.Handle(h), nil
 	}
-	return 0, fmt.Errorf("CreateFileW(query) failed: %s: %w", path, err)
+	return 0, platform.HIDTransport.Errorf("CreateFileW(query) failed: %s: %w", path, err)
 }
 
 func closeHandle(h syscall.Handle) {
 	procCloseHandle_HID.Call(uintptr(h))
 }
 
-func hidGuid() GUID {
-	var g GUID
-	procHidDGetHidGuid_HID.Call(uintptr(unsafe.Pointer(&g)))
-	return g
-}
-
-func devicePathFromDetail(buf []byte, required uint32) string {
-	if required < detailDevicePathOffset+2 || uint(required) > uint(len(buf)) {
-		return ""
-	}
-	path := unsafe.Slice((*uint16)(unsafe.Pointer(&buf[detailDevicePathOffset])), (int(required)-detailDevicePathOffset)/2)
-	return syscall.UTF16ToString(path)
-}
-
 func queryCaps(h syscall.Handle) (HIDP_CAPS, error) {
 	var pp uintptr
 	r1, _, err := procHidDGetPreparsedData_HID.Call(uintptr(h), uintptr(unsafe.Pointer(&pp)))
-	if r1 == 0 {
+	if !platform.HIDBoolean(r1) {
 		return HIDP_CAPS{}, fmt.Errorf("HidD_GetPreparsedData failed: %w", err)
 	}
 	if pp == 0 {
@@ -210,7 +166,7 @@ func queryDeviceInfo(path string) (LamzuDeviceInfo, bool) {
 	var attr HIDD_ATTRIBUTES
 	attr.Size = uint32(unsafe.Sizeof(attr))
 	r1, _, _ := procHidDGetAttributes_HID.Call(uintptr(h), uintptr(unsafe.Pointer(&attr)))
-	if r1 == 0 {
+	if !platform.HIDBoolean(r1) {
 		return LamzuDeviceInfo{}, false
 	}
 
@@ -228,121 +184,58 @@ func sendFeatureReport(path string, report []byte) error {
 		return err
 	}
 	defer closeHandle(h)
-
-	r1, _, err := procHidDSetFeature_HID.Call(
-		uintptr(h),
-		uintptr(unsafe.Pointer(&report[0])),
-		uintptr(len(report)),
-	)
-	if r1 == 0 {
-		return fmt.Errorf("HidD_SetFeature failed: %w", err)
-	}
-	return nil
+	return platform.HIDFeatures(h).Set(report)
 }
 
-func getFeature(path string, reportID byte, length int) ([]byte, error) {
+func getFeature(path string, id byte, buf []byte) error {
 	h, err := openHIDPath(path)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	defer closeHandle(h)
-
-	buf := make([]byte, length)
-	buf[0] = reportID
-	r1, _, err := procHidDGetFeature_HID.Call(
-		uintptr(h),
-		uintptr(unsafe.Pointer(&buf[0])),
-		uintptr(len(buf)),
-	)
-	if r1 == 0 {
-		return nil, fmt.Errorf("HidD_GetFeature failed: %w", err)
-	}
-	return buf, nil
+	clear(buf)
+	buf[0] = id
+	return platform.HIDFeatures(h).Get(buf)
 }
+
 func EnumerateLamzuDevices() ([]LamzuDeviceInfo, error) {
-	g := hidGuid()
-
-	hDevInfo, _, err := procSetupDiGetClassDevsW_HID.Call(
-		uintptr(unsafe.Pointer(&g)), 0, 0,
-		uintptr(DIGCF_PRESENT|DIGCF_DEVICEINTERFACE),
-	)
-	if hDevInfo == 0 || hDevInfo == uintptr(syscall.InvalidHandle) {
-		return nil, fmt.Errorf("SetupDiGetClassDevsW failed: %w", err)
+	inventory, err := platform.EnumerateHIDInventory()
+	if inventory == nil {
+		return nil, err
 	}
-	defer procSetupDiDestroyDeviceInfoList_HID.Call(hDevInfo)
+	defer inventory.Close()
+	out, adapterErr := EnumerateLamzuDevicesFromInventory(inventory)
+	return out, errors.Join(err, adapterErr)
+}
 
+// EnumerateLamzuDevicesFromInventory consumes one shared path inventory. The
+// VID/PID path is reliable for LAMZU, so unrelated interfaces never open a HID
+// handle during this adapter pass.
+func EnumerateLamzuDevicesFromInventory(inventory *platform.HIDInventory) ([]LamzuDeviceInfo, error) {
 	var out []LamzuDeviceInfo
-	var detailFailure error
-	const maxInterfaces, maxDetailSize = 4096, 65536
-	for idx := 0; idx < maxInterfaces; idx++ {
-		var ifData SP_DEVICE_INTERFACE_DATA
-		ifData.CbSize = uint32(unsafe.Sizeof(ifData))
-
-		r1, _, eEnum := procSetupDiEnumDeviceInterfaces_HID.Call(
-			hDevInfo, 0,
-			uintptr(unsafe.Pointer(&g)),
-			uintptr(idx),
-			uintptr(unsafe.Pointer(&ifData)),
-		)
-		if r1 == 0 {
-			if eEnum == ERROR_NO_MORE_ITEMS {
-				return out, detailFailure
-			}
-			return out, errors.Join(detailFailure, fmt.Errorf("SetupDiEnumDeviceInterfaces failed at index %d: %w", idx, eEnum))
-		}
-
-		var required uint32
-		rSize, _, sizeErr := procSetupDiGetDeviceInterfaceDetailW_HID.Call(
-			hDevInfo,
-			uintptr(unsafe.Pointer(&ifData)),
-			0, 0,
-			uintptr(unsafe.Pointer(&required)),
-			0,
-		)
-		if rSize != 0 || sizeErr != syscall.ERROR_INSUFFICIENT_BUFFER || required < detailDevicePathOffset+2 || required > maxDetailSize {
-			if detailFailure == nil {
-				detailFailure = fmt.Errorf("SetupDiGetDeviceInterfaceDetailW size at index %d (%d bytes): %w", idx, required, sizeErr)
-			}
+	seen := make(map[string]struct{})
+	for _, path := range inventory.Paths() {
+		lower := strings.ToLower(path)
+		if !strings.Contains(lower, `vid_37b0&pid_0010`) {
 			continue
 		}
-
-		buf := make([]byte, required)
-		*(*uint32)(unsafe.Pointer(&buf[0])) = detailCbSizeW()
-		devInfo := platform.SetupDeviceInfo{}
-		devInfo.Size = uint32(unsafe.Sizeof(devInfo))
-
-		r2, _, detailErr := procSetupDiGetDeviceInterfaceDetailW_HID.Call(
-			hDevInfo,
-			uintptr(unsafe.Pointer(&ifData)),
-			uintptr(unsafe.Pointer(&buf[0])),
-			uintptr(required),
-			uintptr(unsafe.Pointer(&required)),
-			uintptr(unsafe.Pointer(&devInfo)),
-		)
-		if r2 == 0 {
-			if detailFailure == nil {
-				detailFailure = fmt.Errorf("SetupDiGetDeviceInterfaceDetailW at index %d: %w", idx, detailErr)
-			}
-			continue
-		}
-
-		path := devicePathFromDetail(buf, required)
-		if path == "" {
-			continue
-		}
-
-		info, ok := queryDeviceInfo(path)
+		meta, ok := inventory.Resolve(path, false)
 		if !ok {
 			continue
 		}
-
-		// Only the wireless receiver is supported by this panel.
-		if isKnownLamzuProduct(info.VID, info.PID) {
-			info.ContainerID = platform.DeviceContainerID(hDevInfo, &devInfo)
-			out = append(out, info)
+		info := LamzuDeviceInfo{Path: meta.Path, VID: meta.VID, PID: meta.PID, FeatureLen: meta.FeatureReportLength}
+		if !isKnownLamzuProduct(info.VID, info.PID) || !IsControlDevice(info) {
+			continue
 		}
+		key := strings.ToLower(info.Path)
+		if _, exists := seen[key]; exists {
+			continue
+		}
+		seen[key] = struct{}{}
+		info.ContainerID = inventory.ContainerID(info.Path)
+		out = append(out, info)
 	}
-	return out, errors.Join(detailFailure, fmt.Errorf("HID interface limit reached (%d)", maxInterfaces))
+	return out, nil
 }
 
 func isKnownLamzuProduct(vid, pid uint16) bool {
@@ -380,84 +273,32 @@ func selectedControlDevice(path string) (LamzuDeviceInfo, error) {
 	return dev, nil
 }
 
-// ===== INCA 鎶ユ枃鏋勯€狅紙鏉ヨ嚜鎶撳寘锛?=====
-
-// 閫氱敤 CMD/VAL payload锛堟姄鍖呯殑 64B锛夛細00 00 02 02 01 [CMD] 01 [VAL] ...
-// 娉ㄦ剰锛氳嫢 FeatureLen=65锛屽垯 buf[0] 涓?ReportID(0)锛宲ayload 浠?buf[1] 寮€濮嬪啓
-func buildIncaCmdVal(cmd, val byte, featureLen int) []byte {
-	// 鎶撳寘 payload 鍥哄畾 64B
-	const payloadLen = 64
-	if featureLen <= 0 {
-		featureLen = payloadLen
+// INCA has a fixed 64-byte payload, with an optional leading ReportID 0.
+// Do not pad a short descriptor on send but pass it unchanged on read.
+func (dev LamzuDeviceInfo) reportLength() (int, error) {
+	if !IsControlDevice(dev) {
+		return 0, platform.HIDUnsupported.Errorf("unsupported LAMZU control interface")
 	}
-	if featureLen < payloadLen {
-		featureLen = payloadLen
+	if dev.FeatureLen != 64 && dev.FeatureLen != 65 {
+		return 0, platform.HIDInvalid.Errorf("invalid LAMZU feature length: %d", dev.FeatureLen)
 	}
-
-	buf := make([]byte, featureLen)
-
-	off := 0
-	// FeatureReportByteLength 鍚?ReportID 瀛楄妭鏃讹紙浣犺繖閲屾槸 65锛?
-	if featureLen == payloadLen+1 {
-		buf[0] = 0x00 // ReportID=0
-		off = 1
-	}
-
-	// payload 鍐欏叆锛堜弗鏍兼寜鎶撳寘锛?
-	buf[off+0] = 0x00
-	buf[off+1] = 0x00
-	buf[off+2] = 0x02
-	buf[off+3] = 0x02
-	buf[off+4] = 0x01
-	buf[off+5] = cmd
-	buf[off+6] = 0x01
-	buf[off+7] = val
-	// 鍏朵綑鑷姩涓?0
-	return buf
+	return int(dev.FeatureLen), nil
 }
 
-// 鐫＄湢 payload锛堟姄鍖呯殑 64B锛夛細00 00 02 03 00 07 01 [hi] [lo] ...
-// 绉掓暟澶х锛歴econds = hi*256 + lo锛堜綘鎶撳寘楠岃瘉浜?1800=0x0708锛?00=0x0258 绛夛級[2](https://maynoothuniversity-my.sharepoint.com/personal/shengwei_huang_2022_mumail_ie/Documents/Microsoft%20Copilot%20Chat%20Files/%E7%8E%B0%E5%9C%A8%E7%9A%84%E4%BB%A3%E7%A0%81.txt)[3](https://maynoothuniversity-my.sharepoint.com/personal/shengwei_huang_2022_mumail_ie/Documents/Microsoft%20Copilot%20Chat%20Files/INCA%E6%8A%93%E5%8C%85%E7%AD%9B%E9%80%89%E7%BB%93%E6%9E%9C-%E5%88%86%E6%AE%B5.txt)
-func buildIncaSleep(sleepSec int, featureLen int) []byte {
-	const payloadLen = 64
-	if featureLen <= 0 {
-		featureLen = payloadLen
-	}
-	if featureLen < payloadLen {
-		featureLen = payloadLen
-	}
+func incaCommand(buf []byte, cmd, val byte) {
+	clear(buf)
+	copy(buf[len(buf)-64:], []byte{0, 0, 2, 2, 1, cmd, 1, val})
+}
 
-	if sleepSec < 0 {
-		sleepSec = 0
-	}
-	if sleepSec > 65535 {
-		sleepSec = 65535
-	}
-	hi := byte((sleepSec >> 8) & 0xFF)
-	lo := byte(sleepSec & 0xFF)
-
-	buf := make([]byte, featureLen)
-
-	off := 0
-	if featureLen == payloadLen+1 {
-		buf[0] = 0x00 // ReportID=0
-		off = 1
-	}
-
-	// payload 鎸夋姄鍖?
-	buf[off+0] = 0x00
-	buf[off+1] = 0x00
-	buf[off+2] = 0x02
-	buf[off+3] = 0x03
-	buf[off+4] = 0x00
-	buf[off+5] = 0x07
-	buf[off+6] = 0x01
-	buf[off+7] = hi
-	buf[off+8] = lo
-	return buf
+func incaSleep(buf []byte, cmd byte, seconds int) {
+	clear(buf)
+	copy(buf[len(buf)-64:], []byte{0, 0, 2, 3, 0, cmd, 1, byte(seconds >> 8), byte(seconds)})
 }
 
 func dump12(tag string, b []byte) {
+	if !packetDumpDiagnostics {
+		return
+	}
 	// 濡傛灉闀垮害鏄?65锛岃烦杩囩 0 瀛楄妭 ReportID锛屾墦鍗?payload 鐨勫墠 12 瀛楄妭
 	start := 0
 	if len(b) == 65 {
@@ -495,14 +336,14 @@ func incaPerfCommands(perf PerfMode) ([4]incaPerfCommand, int, error) {
 	}
 }
 
-func applyIncaPerfMode(path string, flen int, perf PerfMode) error {
+func applyIncaPerfMode(path string, req []byte, perf PerfMode) error {
 	commands, count, err := incaPerfCommands(perf)
 	if err != nil {
 		return err
 	}
 	for i := range count {
 		command := commands[i]
-		req := buildIncaCmdVal(command.cmd, command.val, flen)
+		incaCommand(req, command.cmd, command.val)
 		dump12("[SEND perf]", req)
 		if err := sendFeatureReport(path, req); err != nil {
 			return fmt.Errorf("perf command 0x%02x/0x%02x failed: %w", command.cmd, command.val, err)
@@ -534,24 +375,24 @@ func ApplyLamzuSetting(path string, perf PerfMode, poll PollingRate, motionSync 
 		}
 	}
 
-	// 鐢?FeatureLen锛堝彇涓嶅埌灏?64锛夛紱鍐欏悗鍥炶涔熺敤鍚屾牱闀垮害
-	flen := int(dev.FeatureLen)
-	if flen <= 0 {
-		flen = 64
+	flen, err := dev.reportLength()
+	if err != nil {
+		return err
 	}
+	req, resp := make([]byte, flen), make([]byte, flen)
 
 	// 1) polling
 	yy, err := pollingToYY(poll) // 1000->0x01,2000->0x20... [1](blob:https://m365.cloud.microsoft/cc5afcbc-93a5-4d76-9405-c2ed4901931e)
 	if err != nil {
 		return err
 	}
-	req := buildIncaCmdVal(0x00, yy, flen)
+	incaCommand(req, 0x00, yy)
 	dump12("[SEND poll ]", req)
 	if err := sendFeatureReport(path, req); err != nil {
 		return fmt.Errorf("poll set failed: %w", err)
 	}
 	time.Sleep(lamzuCommandInterval)
-	if resp, e := getFeature(path, 0x00, flen); e == nil {
+	if getFeature(path, 0x00, resp) == nil {
 		dump12("[READ poll ]", resp)
 	}
 
@@ -560,37 +401,37 @@ func ApplyLamzuSetting(path string, perf PerfMode, poll PollingRate, motionSync 
 	if motionSync {
 		msVal = 0x01
 	}
-	req = buildIncaCmdVal(0x09, msVal, flen) // CMD=0x09 [1](blob:https://m365.cloud.microsoft/cc5afcbc-93a5-4d76-9405-c2ed4901931e)
+	incaCommand(req, 0x09, msVal) // CMD=0x09 [1](blob:https://m365.cloud.microsoft/cc5afcbc-93a5-4d76-9405-c2ed4901931e)
 	dump12("[SEND ms   ]", req)
 	if err := sendFeatureReport(path, req); err != nil {
 		return fmt.Errorf("motion sync set failed: %w", err)
 	}
 	time.Sleep(lamzuCommandInterval)
-	if resp, e := getFeature(path, 0x00, flen); e == nil {
+	if getFeature(path, 0x00, resp) == nil {
 		dump12("[READ ms   ]", resp)
 	}
 
 	// 3) perf mode: reset 0x0B/0x13 first, then apply the final state.
-	if err := applyIncaPerfMode(path, flen, perf); err != nil {
+	if err := applyIncaPerfMode(path, req, perf); err != nil {
 		return err
 	}
 	time.Sleep(lamzuCommandInterval)
-	if resp, e := getFeature(path, 0x00, flen); e == nil {
+	if getFeature(path, 0x00, resp) == nil {
 		dump12("[READ perf ]", resp)
 	}
 
 	// 4) sleep cmd=0x07 hi lo (big-endian) [2](https://maynoothuniversity-my.sharepoint.com/personal/shengwei_huang_2022_mumail_ie/Documents/Microsoft%20Copilot%20Chat%20Files/%E7%8E%B0%E5%9C%A8%E7%9A%84%E4%BB%A3%E7%A0%81.txt)[3](https://maynoothuniversity-my.sharepoint.com/personal/shengwei_huang_2022_mumail_ie/Documents/Microsoft%20Copilot%20Chat%20Files/INCA%E6%8A%93%E5%8C%85%E7%AD%9B%E9%80%89%E7%BB%93%E6%9E%9C-%E5%88%86%E6%AE%B5.txt)
-	req = buildIncaSleep(sleepSec, flen)
+	incaSleep(req, 0x07, sleepSec)
 	dump12("[SEND sleep]", req)
 	if err := sendFeatureReport(path, req); err != nil {
 		return fmt.Errorf("sleep set failed: %w", err)
 	}
 	time.Sleep(lamzuCommandInterval)
-	if resp, e := getFeature(path, 0x00, flen); e == nil {
+	if getFeature(path, 0x00, resp) == nil {
 		dump12("[READ sleep]", resp)
 	}
 	if trajectory != nil {
-		return writeTrajectory(dev, *trajectory)
+		return writeTrajectory(dev, *trajectory, req)
 	}
 
 	return nil

@@ -286,6 +286,7 @@ try {
         $devicePages = @(@{ Index = 0; Name = 'home' }, @{ Index = 1; Name = 'performance' }, @{ Index = $parametersPage; Name = 'parameters' })
         if ($fixture.Brand -eq 'moondrop') {
             $devicePages += @{ Index = $overviewPage; Name = 'overview' }
+            $devicePages += @{ Index = 5; Name = 'settings' }
         }
         foreach ($page in $devicePages) {
             Send-QAMessage $appQAView $page.Index $noPopup -RequireAck

@@ -188,3 +188,34 @@ func TestTuningRejectsModeOutsideRateGroup(t *testing.T) {
 		}
 	}
 }
+
+func TestVerificationRestoresInactiveModesAndGuardsSlot(t *testing.T) {
+	sim := newOpticalSim(1)
+	m := modelFor(PID)
+	l, err := layoutFor(m, sim.command)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var modes ModeBank
+	base, err := readSettings(m, l, sim.command, &modes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := sim.mem
+	trial := base
+	trial.Poll, trial.Mode = 8000, ModeTurbo
+	if err := applyVerification(m, sim.command, trial, 1, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := applyVerification(m, sim.command, base, 1, &modes); err != nil {
+		t.Fatal(err)
+	}
+	if sim.mem != before {
+		t.Fatal("incomplete bank restoration")
+	}
+	sim.resetLog()
+	sim.mem[0x10c] = 2
+	if err := applyVerification(m, sim.command, base, 1, &modes); err == nil || len(sim.writes) != 0 {
+		t.Fatal("wrote to another slot")
+	}
+}

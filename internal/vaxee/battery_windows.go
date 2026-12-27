@@ -4,44 +4,22 @@ package vaxee
 
 import "time"
 
-// 查询页：0e a5 page 01 01 00 ...（抓包显示这种“01 01 00”结构会触发 GET_REPORT 返回）[1](https://maynoothuniversity-my.sharepoint.com/personal/shengwei_huang_2022_mumail_ie/Documents/Microsoft%20Copilot%20Chat%20Files/config.txt)
-func buildQueryPageReportSized(total int, page byte) []byte {
-	if total < 6 {
-		total = 64
-	}
-	buf := make([]byte, total)
-	buf[0] = 0x0e
-	buf[1] = 0xa5
-	buf[2] = page
-	buf[3] = 0x01
-	buf[4] = 0x01
-	buf[5] = 0x00
-	return buf
-}
-
-func vaxeeReadPage(dev VaxeeDeviceInfo, page byte) ([]byte, bool) {
-	flen := int(dev.FeatureLen)
-	if flen <= 0 {
-		flen = 64
-	}
-
-	// SET_REPORT（Feature）
-	if err := sendFeatureReport(dev.Path, buildQueryPageReportSized(flen, page)); err != nil {
-		return nil, false
+func vaxeeReadPage(dev VaxeeDeviceInfo, page byte, buf []byte) bool {
+	clear(buf)
+	copy(buf, []byte{0x0e, 0xa5, page, 1, 1})
+	if err := sendFeatureReport(dev.Path, buf); err != nil {
+		return false
 	}
 	time.Sleep(10 * time.Millisecond)
-
-	// GET_REPORT（Feature）
-	buf, err := getFeature(dev.Path, 0x0e, flen)
-	if err != nil || len(buf) < 6 {
-		return nil, false
+	if err := getFeature(dev.Path, 0x0e, buf); err != nil {
+		return false
 	}
 
 	// 严格校验头：0e a5 page
 	if buf[0] == 0x0e && buf[1] == 0xa5 && buf[2] == page {
-		return buf, true
+		return true
 	}
-	return nil, false
+	return false
 }
 
 // 电量解析：优先按“byte5*5”的离散段规则；若不合理则 fallback 寻找 0..100 的候选
@@ -65,9 +43,13 @@ func ReadBatteryVAXEE(dev VaxeeDeviceInfo) (percent int, charging bool, ok bool)
 	}
 
 	// page 0x0B：电量
+	buf, err := dev.reportBuffer()
+	if err != nil {
+		return 0, false, false
+	}
 	var b0b []byte
 	for i := 0; i < 6; i++ {
-		if buf, ok := vaxeeReadPage(dev, 0x0b); ok {
+		if vaxeeReadPage(dev, 0x0b, buf) {
 			b0b = buf
 			break
 		}
@@ -85,7 +67,7 @@ func ReadBatteryVAXEE(dev VaxeeDeviceInfo) (percent int, charging bool, ok bool)
 	// page 0x10：充电标志（尽量使用 byte5==1）
 	var b10 []byte
 	for i := 0; i < 6; i++ {
-		if buf, ok := vaxeeReadPage(dev, 0x10); ok {
+		if vaxeeReadPage(dev, 0x10, buf) {
 			b10 = buf
 			break
 		}

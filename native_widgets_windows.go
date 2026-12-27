@@ -52,7 +52,7 @@ const (
 	uiMenuRow    = 31
 	uiMenuPad    = 6
 	uiMenuMax    = 7
-	uiEditCount  = 2 // Endgame has two simultaneous fields; other views have one.
+	uiEditCount  = 2 // Shared by the tuning and profile pages.
 )
 
 const (
@@ -71,6 +71,9 @@ const (
 	ecRightMargin  = 0x0002
 	vkControl      = 0x11
 	vkEscape       = 0x1B
+	vkUp           = 0x26
+	vkDown         = 0x28
+	vkReturn       = 0x0D
 	keyDownMask    = 0x8000
 	tmeLeave       = 0x00000002
 )
@@ -351,11 +354,25 @@ func (u *nativeUI) toggleDropdown(id string) {
 	u.menuID = id
 	u.wheelDelta = 0
 	if d := u.activeDropdown(); d != nil {
+		u.menuCursor = d.current
+		if u.focusEdit != "" {
+			u.rememberEditFocus()
+			if u.hwnd != 0 {
+				winSetFocus.Call(u.hwnd)
+			}
+		}
 		u.menuScroll = max(0, min(d.current-d.visibleRows()/2, d.maxScroll()))
 	} else {
 		u.menuID = ""
 	}
 	u.refreshPopup()
+}
+
+func (u *nativeUI) rememberEditFocus() {
+	u.menuFocus = uiEditKey{}
+	if e := u.findEdit(u.focusEdit); e != nil && e.visible {
+		u.menuFocus = uiEditKey{e.key, e.context}
+	}
 }
 
 func (u *nativeUI) closeDropdown() bool {
@@ -364,6 +381,13 @@ func (u *nativeUI) closeDropdown() bool {
 	}
 	u.menuID = ""
 	u.refreshPopup()
+	focus := u.menuFocus
+	u.menuFocus = uiEditKey{}
+	if focus.key != "" && u.visible {
+		if e := u.findEdit(focus.key); e != nil && e.visible && e.context == focus.uiEditContext && e.hwnd != 0 {
+			winSetFocus.Call(e.hwnd)
+		}
+	}
 	return true
 }
 
@@ -408,6 +432,7 @@ func (u *nativeUI) scrollPopup(delta int) bool {
 	next := max(0, min(u.menuScroll-steps*3, d.maxScroll()))
 	if next != u.menuScroll {
 		u.menuScroll = next
+		u.menuCursor = -1
 		u.refreshPopup()
 	}
 	return true
@@ -457,6 +482,7 @@ func (u *nativeUI) pressAt(p point) bool {
 	}
 	u.moveHover(p)
 	if h := u.hitAt(p); h != nil {
+		u.pressTarget = u.editContext("")
 		u.dragStart = p
 		u.dragProfile = h.profile
 		return u.setPress(h.id)
@@ -495,7 +521,7 @@ func (u *nativeUI) dropAt(p point) (process, brand string) {
 // Snapshot the action before clearing capture: ReleaseCapture sends
 // WM_CAPTURECHANGED synchronously, and click callbacks can rebuild the tree.
 func (u *nativeUI) releaseAt(p point) (click func(), process, brand, profile string) {
-	if u.pressID == "" {
+	if u.pressID == "" || !u.pressCurrent() {
 		return nil, "", "", ""
 	}
 	u.moveHover(p)
@@ -516,6 +542,17 @@ func (u *nativeUI) releaseAt(p point) (click func(), process, brand, profile str
 		return func() { u.closeDropdown(); choose(row) }, "", "", ""
 	}
 	return h.click, "", "", ""
+}
+
+func (u *nativeUI) pressCurrent() bool {
+	if u.pressTarget != u.editContext("") || (u.selected != "" && u.selectedDevice() == nil) {
+		return false
+	}
+	if u.dragProfile != "" {
+		_, ok := u.config.Find(u.dragProfile)
+		return ok
+	}
+	return true
 }
 
 func (u *nativeUI) clearPress() bool {
@@ -585,6 +622,9 @@ func (u *nativeUI) mouseMove(p point) {
 }
 
 func (u *nativeUI) mouseDown(p point) {
+	if u.menuID == "" {
+		u.rememberEditFocus()
+	}
 	winSetFocus.Call(u.hwnd)
 	if u.pressAt(p) {
 		winSetCapture.Call(u.hwnd)
@@ -615,10 +655,50 @@ func (u *nativeUI) mouseUp(p point) {
 }
 
 func (u *nativeUI) keyDown(key uintptr) bool {
-	if key == vkEscape {
-		if u.closeDropdown() {
+	if u.prompt != nil {
+		if key == vkEscape {
+			u.dismissPrompt()
+		}
+		return true
+	}
+	if d := u.activeDropdown(); d != nil {
+		if key == vkEscape {
+			u.cancelDrag()
+			return u.closeDropdown()
+		}
+		if u.pressID != "" {
 			return true
 		}
+		switch key {
+		case vkUp, vkDown:
+			step := 1
+			if key == vkUp {
+				step = -1
+			}
+			if u.menuCursor < 0 {
+				u.menuCursor = u.menuScroll
+			} else {
+				u.menuCursor = max(0, min(d.count-1, u.menuCursor+step))
+			}
+			u.menuScroll = max(u.menuCursor-d.visibleRows()+1, min(u.menuScroll, u.menuCursor))
+			u.refreshPopup()
+			u.setHover("")
+		case vkReturn:
+			if row := u.menuCursor; row >= 0 && row < d.count {
+				choose := d.choose
+				u.closeDropdown()
+				choose(row)
+			}
+		}
+		return true
+	}
+	if u.importing != nil {
+		if key == vkEscape && !u.busy {
+			u.cancelImport()
+		}
+		return true
+	}
+	if key == vkEscape {
 		return u.cancelDrag()
 	}
 	if key != 'A' && key != 'S' {
@@ -697,6 +777,8 @@ func (u *nativeUI) input(key, value string, x, y, w, h int, enabled bool) {
 
 func (u *nativeUI) editContext(key string) uiEditContext {
 	switch key {
+	case "programFilter":
+		return uiEditContext{}
 	case "name":
 		return uiEditContext{profile: u.editingProfile}
 	case "deviceName":
@@ -791,7 +873,7 @@ func (u *nativeUI) syncEdits() {
 			u.setEditText(e, raw)
 			delete(u.parkedEdits, key)
 		}
-		if u.dragging || (popup != (rect{}) && intersects(popup, u.box(s.x, s.y, s.w, s.h))) {
+		if u.prompt != nil || u.dragging || (popup != (rect{}) && intersects(popup, u.box(s.x, s.y, s.w, s.h))) {
 			u.showEdit(e, false)
 			continue
 		}
@@ -891,11 +973,16 @@ func (u *nativeUI) editCommand(hwnd, code uintptr) bool {
 			if !u.syncingEdits && !u.busy {
 				if v := textOf(hwnd); v != e.text {
 					e.text = v
+					if e.key == "programFilter" {
+						u.programFilter, u.programPage = v, 0
+						u.layout()
+						return true
+					}
 					u.note = ""
 					u.noteError = false
 					wasDirty := u.dirty
 					u.syncDirty()
-					if wasDirty != u.dirty || e.key == "sleep" {
+					if wasDirty != u.dirty || e.key == "sleep" || e.key == "name" || e.key == "deviceName" {
 						u.layout()
 					} else if e.key == "micGain" {
 						u.updateHeadsetGainPreview()
@@ -936,7 +1023,7 @@ func (u *nativeUI) destroyEdits() {
 
 func (u *nativeUI) fail(err error) {
 	u.note, u.noteError = err.Error(), true
-	u.repaint()
+	u.layout()
 }
 
 func (u *nativeUI) validEdits() bool {
@@ -977,6 +1064,7 @@ func (u *nativeUI) savable() bool {
 }
 
 func (u *nativeUI) repaint() {
+	u.sceneDirty = true
 	if u.visible && u.hwnd != 0 {
 		winInvalidate.Call(u.hwnd, 0, 0)
 	}

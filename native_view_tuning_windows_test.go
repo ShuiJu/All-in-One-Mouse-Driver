@@ -96,7 +96,7 @@ func TestLamzuSleepShortcutSummarySurvivesNavigation(t *testing.T) {
 	if p := u.tuningParameters(); p.Sleep != 300 || !slices.Contains(u.text.tuningSummary, "休眠 300 秒") {
 		t.Fatalf("advanced sleep selection was not summarized: %+v, %v", p, u.text.tuningSummary)
 	}
-	if got := u.text.sleepDuration; got != "当前：300 秒" {
+	if got := u.text.sleepDuration; got != "草稿：300 秒" {
 		t.Fatalf("shortcut left a stale sleep capsule: %q", got)
 	}
 	before := u.text.tuningSummary
@@ -139,7 +139,7 @@ func TestRapooTuningSelectsCompatibleModeWhenRateChanges(t *testing.T) {
 
 func TestRapooLODRulerFollowsSelectedMouse(t *testing.T) {
 	u := uiFixture("parameters", "rapoo")
-	devices, err := (readOnlyHardware{allBrands: true}).Discover()
+	devices, err := (readOnlyHardware{allBrands: true}).Discover(nil)
 	if err != nil || len(devices) < 6 {
 		t.Fatalf("missing Rapoo QA devices: %v, %v", devices, err)
 	}

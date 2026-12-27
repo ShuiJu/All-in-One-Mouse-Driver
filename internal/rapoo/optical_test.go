@@ -6,10 +6,10 @@ import (
 )
 
 type opticalSim struct {
-	mem      [0x3000]byte
-	writes   []writeOp
-	reads    []int
-	onWrite  func(offset int, value byte)
+	mem     [0x3000]byte
+	writes  []writeOp
+	reads   []int
+	onWrite func(offset int, value byte)
 }
 
 type writeOp struct {
@@ -293,7 +293,7 @@ func TestOpticalValidationAndModelSupport(t *testing.T) {
 	if !SupportsOpticalMod(PID) {
 		t.Fatal("expected VT3s to support optical mod")
 	}
-	if SupportsOpticalMod(PIDVT2RT) {
+	if SupportsOpticalMod(PIDVT2RT) || modelFor(0xffff).optical {
 		t.Fatal("expected VT2 RT to not support optical mod")
 	}
 	for _, valid := range []OpticalSettings{
@@ -365,5 +365,28 @@ func TestParseLiveStatus(t *testing.T) {
 		if _, _, _, ok := ParseLiveStatus(buf); ok {
 			t.Errorf("%s: expected ok=false", name)
 		}
+	}
+}
+
+func TestBankMismatchReconcilesEvenIdenticalTargets(t *testing.T) {
+	sim := newOpticalSim(0)
+	const scan = 0x600 + 0x281
+	sim.mem[scan] = 6
+	target := Settings{Sleep: 7200, Optical: OpticalSettings{Set: true, KeyScanHz: 8000}}
+	prev := Baseline{ActiveBank: 1, Settings: target}
+	slot, err := applyInBank(modelFor(PID), sim.command, &prev, target)
+	if err != nil || slot != 0 || !reflect.DeepEqual(sim.writes, []writeOp{{scan, 3}, {scan, 6}}) {
+		t.Fatalf("slot=%d writes=%v err=%v", slot, sim.writes, err)
+	}
+	sim.resetLog()
+	prev.ActiveBank = slot
+	if _, err := applyInBank(modelFor(PID), sim.command, &prev, target); err != nil || len(sim.writes) != 0 || !reflect.DeepEqual(sim.reads, []int{0x10c}) {
+		t.Fatalf("same-bank reads=%v writes=%v err=%v", sim.reads, sim.writes, err)
+	}
+	sim.resetLog()
+	target.Optical = OpticalSettings{}
+	prev.ActiveBank, prev.Settings = 1, target
+	if _, err := applyInBank(modelFor(PID), sim.command, &prev, target); err != nil || !reflect.DeepEqual(sim.reads, []int{0x10c, 0x8c2}) || len(sim.writes) != 0 {
+		t.Fatalf("optical disabled reads=%v writes=%v err=%v", sim.reads, sim.writes, err)
 	}
 }

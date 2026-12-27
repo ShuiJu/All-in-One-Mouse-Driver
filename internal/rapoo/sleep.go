@@ -1,6 +1,8 @@
 package rapoo
 
-import "fmt"
+import (
+	"mousehub/internal/platform"
+)
 
 // ValidateSleep accepts seconds, the unit stored by Mouse Hub profiles.
 func ValidateSleep(seconds int) error {
@@ -9,7 +11,7 @@ func ValidateSleep(seconds int) error {
 
 func validateSleep(display string, seconds int) error {
 	if seconds != 0 && (seconds%60 != 0 || seconds < minMinutes*60 || seconds > maxMinutes*60) {
-		return fmt.Errorf("%s 休眠须为关闭（0）或 2–120 整分钟", display)
+		return platform.HIDInvalid.Errorf("%s 休眠须为关闭（0）或 2–120 整分钟", display)
 	}
 	return nil
 }
@@ -29,7 +31,7 @@ func readSleep(display string, b block, command exchange) (int, [8]byte, error) 
 	case minutes >= minMinutes && minutes <= maxMinutes:
 		return minutes * 60, block, nil
 	default:
-		return 0, block, fmt.Errorf("%s 返回未知休眠档位 0x%02X", display, minutes)
+		return 0, block, platform.HIDProtocol.Errorf("%s 返回未知休眠档位 0x%02X", display, minutes)
 	}
 }
 

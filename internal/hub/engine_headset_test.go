@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strings"
 	"testing"
 	"time"
 
@@ -52,7 +51,7 @@ func testHeadset(id string, status string) Device {
 
 func TestHeadsetForegroundRecoveryIsRateLimitedPerDevice(t *testing.T) {
 	e, base, fg, _ := setup(t)
-	e.SetForeground(true)
+	activateWindow(e)
 	a := testHeadset("headset-a", IdentityUnavailable)
 	b := testHeadset("headset-b", IdentityUnavailable)
 	base.devices = []Device{a, b}
@@ -109,7 +108,7 @@ func TestHeadsetForegroundRecoveryIsRateLimitedPerDevice(t *testing.T) {
 
 func TestHeadsetRecoveryRespectsConflictAndPause(t *testing.T) {
 	e, base, _, _ := setup(t)
-	e.SetForeground(true)
+	activateWindow(e)
 	d := testHeadset("headset", IdentityUnavailable)
 	base.devices = []Device{d, {ID: "mouse", Brand: "lamzu", path: "mouse", IdentityStatus: IdentityUnavailable}}
 	conflict := true
@@ -157,6 +156,7 @@ func TestHeadsetRefreshUsesInspectionSnapshot(t *testing.T) {
 	base.devices = []Device{d}
 	hw := &headsetEngineHardware{fakeHardware: base, refreshes: map[string]int{}}
 	e.hw = hw
+	activateWindow(e)
 	e.step(false)
 	if got := e.Snapshot().Devices[0]; got.Battery == nil || *got.Battery != 81 || hw.batteries != 0 {
 		t.Fatalf("startup lost the scanned battery reading or duplicated it: %+v", got)
@@ -194,7 +194,7 @@ func TestHeadsetOfflineApplyWaitsForAnotherEventAfterCooldown(t *testing.T) {
 	if got := s.Devices[0]; got.IdentityStatus != IdentityCached || got.Status != "离线" || got.Battery != nil || got.Applied != nil || e.NeedsRecovery() || len(hw.refreshes) != 0 {
 		t.Fatalf("offline write failure retained live state or triggered an immediate retry: %+v", got)
 	}
-	if len(base.writes) != 1 || !strings.Contains(s.Events[0].Message, "应用失败") {
+	if len(base.writes) != 1 || s.Events[0].Message != d.Name+" · 应用失败：设备通信中断" {
 		t.Fatalf("write failure not logged exactly once: writes=%v events=%v", base.writes, s.Events)
 	}
 	hw.refresh = func(d Device) Device { return testHeadset(d.ID, IdentityUnavailable) }
@@ -235,9 +235,9 @@ func TestHeadsetPeriodicRefreshRequiresVisibleWindowAndReceiver(t *testing.T) {
 	// Periodic refresh must call RefreshIdentity on the headset without re-running Discover.
 	timeout := time.After(2 * time.Second)
 	for {
-		e.mu.Lock()
+		e.io.Lock()
 		refreshes := hw.refreshes["headset"]
-		e.mu.Unlock()
+		e.io.Unlock()
 		if refreshes >= 1 {
 			break
 		}

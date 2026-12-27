@@ -267,3 +267,17 @@ func TestWriteTimeoutIsNotOfflineOrUnsupported(t *testing.T) {
 		t.Errorf("probe after write timeout: supported=%v error=%v", ok, err)
 	}
 }
+
+func TestObservationStopsAtForegroundBoundary(t *testing.T) {
+	for _, loseAfterFirmware := range []bool{false, true} {
+		steps := []wireStep{reply(cmdOnline, 1)}
+		if loseAfterFirmware {
+			steps = append(steps, reply(cmdFirmware, '1'))
+		}
+		p, wire := script(t, steps...)
+		s, err := p.observe(func() bool { return len(wire.steps) != 0 })
+		if err != nil || !s.Online || !s.LinkOnly || s.Battery != nil || s.Firmware != "" {
+			t.Fatalf("optional commands after focus loss: %+v, %v", s, err)
+		}
+	}
+}

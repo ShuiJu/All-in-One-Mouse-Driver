@@ -3,24 +3,27 @@ package hub
 const (
 	IdentityCurrent      = "current"
 	IdentityUnknown      = "unknown"
+	IdentityInvalid      = "invalid"
 	IdentityUnavailable  = "unavailable"
 	IdentityCached       = "cached"
 	IdentityDisconnected = "disconnected"
 )
 
+func identityFailure(d Device, err error) Device {
+	if err != nil && !retryableHardwareError(err) {
+		d.IdentityStatus = IdentityInvalid
+		d.IdentitySource = "设备识别失败：" + err.Error()
+		d.Status = d.IdentitySource
+	}
+	return d
+}
+
 func identityAsleep(d Device) bool {
 	return d.IdentityStatus == IdentityUnavailable || d.IdentityStatus == IdentityCached
 }
 
-func confirmOnline(d *Device, canRefreshIdentity bool) {
-	if !identityAsleep(*d) {
-		return
-	}
-	if d.MouseModel != "" || (!canRefreshIdentity && d.MousePID == 0 && d.IdentityCode == "") {
-		d.IdentityStatus = IdentityCurrent
-	} else {
-		d.IdentityStatus = IdentityUnknown
-	}
+func identityOffline(d Device) bool {
+	return identityAsleep(d) || d.IdentityStatus == IdentityDisconnected
 }
 
 // A failed read can retain a prior response only within this receiver's session.

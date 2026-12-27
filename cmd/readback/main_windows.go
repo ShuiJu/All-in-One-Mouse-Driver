@@ -9,11 +9,16 @@ import (
 	"mousehub/internal/endgame"
 	"mousehub/internal/lamzu"
 	"mousehub/internal/moondrop"
+	"mousehub/internal/platform"
 	"mousehub/internal/rapoo"
 	"mousehub/internal/vaxee"
 )
 
 func main() {
+	if conflicts := platform.LegacyProcesses(); len(conflicts) > 0 {
+		fmt.Fprintln(os.Stderr, "Close conflicting configuration tools before readback:", conflicts)
+		os.Exit(1)
+	}
 	out := report{Devices: []deviceReadback{}}
 	ls, err := lamzu.EnumerateLamzuDevices()
 	out.addDiscoveryError("lamzu", err)

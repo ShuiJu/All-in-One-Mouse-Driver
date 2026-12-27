@@ -14,7 +14,7 @@ func TestSleepingReceiversSkipHIDAndKeepBattery(t *testing.T) {
 	for _, brand := range []string{"lamzu", "vaxee", "endgame"} {
 		t.Run(brand, func(t *testing.T) {
 			e, base, _, _ := setup(t)
-			e.SetForeground(true)
+			activateWindow(e)
 			base.devices = []Device{{ID: "receiver", Brand: brand, MouseModel: "known", IdentityStatus: IdentityCurrent}}
 			hw := &recoveryHardware{fakeHardware: base}
 			e.hw = hw
@@ -63,14 +63,14 @@ func (h *recoveryHardware) RefreshIdentity(d Device) Device {
 	if h.refresh != nil {
 		return h.refresh(d)
 	}
-	return d
+	return h.fakeHardware.RefreshIdentity(d)
 }
 
 func TestStatusRefreshFailureQueuesReceiverRecovery(t *testing.T) {
 	for _, brand := range []string{"lamzu", "vaxee", "endgame"} {
 		t.Run(brand, func(t *testing.T) {
 			e, base, _, _ := setup(t)
-			e.SetForeground(true)
+			activateWindow(e)
 			d := Device{ID: "receiver", Brand: brand, path: "test-path", MouseModel: "known", IdentityStatus: IdentityCurrent}
 			base.devices = []Device{d}
 			hw := &recoveryHardware{fakeHardware: base}
@@ -78,6 +78,12 @@ func TestStatusRefreshFailureQueuesReceiverRecovery(t *testing.T) {
 			e.hw = hw
 			e.step(false)
 			hw.batteryFails = true
+			if err := e.PrepareRefresh("")(); err != nil {
+				t.Fatal(err)
+			}
+			if got := e.Snapshot().Devices[0]; got.Battery == nil || *got.Battery != 75 || !got.IsCharging() {
+				t.Fatalf("failed battery query during manual refresh lost same-session data: %+v", got)
+			}
 			hw.readErr = errors.New("mouse sleeping")
 			e.RefreshDevices()
 			e.step(false)
@@ -155,12 +161,16 @@ func TestActivityReadbackConfirmsOnlineWithoutForeground(t *testing.T) {
 	d := Device{ID: "receiver", Brand: "lamzu", path: "test-path", IdentityStatus: IdentityUnavailable, MousePID: 0x1234}
 	base.devices = []Device{d}
 	e.foreground = func() (string, error) { return "", errors.New("no foreground") }
-	hw := &recoveryHardware{fakeHardware: base, want: Parameters{Mode: "office", Poll: 1000}}
+	hw := &recoveryHardware{fakeHardware: base, want: Parameters{Mode: "office", Poll: 1000}, refresh: func(d Device) Device {
+		setMouseIdentity(&d, 0x1234, "", "valid unknown PID")
+		return d
+	}}
 	e.hw = hw
 	e.step(false)
 	if !e.NotifyMouseActivity(d.path, "") {
 		t.Fatal("no recovery target")
 	}
+	activateWindow(e)
 	e.RefreshDevices() // Coalesces with activity; readback confirms responsiveness.
 	e.step(false)
 	got := e.Snapshot().Devices[0]
@@ -175,6 +185,7 @@ func TestSleepApplyFailuresAreDeduplicatedAcrossRetries(t *testing.T) {
 	hw.devices = []Device{d}
 	hw.fail = true
 	e.step(false)
+	hw.devices[0].IdentityStatus = IdentityCurrent // awake again, but the write still fails
 	for i := range 3 {
 		if i > 0 {
 			// Simulate elapsed cooldown on this single-threaded engine.
@@ -184,8 +195,8 @@ func TestSleepApplyFailuresAreDeduplicatedAcrossRetries(t *testing.T) {
 			t.Fatal("retry was not queued")
 		}
 		e.step(false)
-		if got := e.Snapshot().Devices[0]; got.Status != "离线" || !e.NeedsRecovery() {
-			t.Fatalf("failed retry did not remain offline: %+v", got)
+		if got := e.Snapshot().Devices[0]; !strings.HasPrefix(got.Status, "应用失败：") || got.Applied != nil || !e.NeedsRecovery() {
+			t.Fatalf("failed retry did not remain pending: %+v", got)
 		}
 	}
 	failures := 0
@@ -205,7 +216,7 @@ type concurrentRecoveryHardware struct{ awake atomic.Bool }
 
 const concurrentRecoveryPath = `\\?\hid#vid_37b0&pid_0010&mi_02#concurrent`
 
-func (h *concurrentRecoveryHardware) Discover() ([]Device, error) {
+func (h *concurrentRecoveryHardware) Discover(blocked map[string]bool) ([]Device, error) {
 	return []Device{h.RefreshIdentity(Device{ID: "receiver", Brand: "lamzu", path: concurrentRecoveryPath})}, nil
 }
 func (h *concurrentRecoveryHardware) RefreshIdentity(d Device) Device {
@@ -235,7 +246,7 @@ func (h *concurrentRecoveryHardware) ReadSettings(Device) (Parameters, error) {
 
 func TestConcurrentActivityRefreshUpdateAndSnapshot(t *testing.T) {
 	e, _, _, _ := setup(t)
-	e.SetForeground(true)
+	activateWindow(e)
 	hw := &concurrentRecoveryHardware{}
 	e.hw = hw
 	e.step(false)
@@ -327,4 +338,35 @@ func TestConcurrentActivityRefreshUpdateAndSnapshot(t *testing.T) {
 	}
 	cancel()
 	awaitEngineTestValue(t, runDone, "engine shutdown after stress")
+}
+
+func TestFailedIdentityRecoveryCannotAuthorizeWrites(t *testing.T) {
+	e, base, _, _ := setup(t)
+	activateWindow(e)
+	base.devices = []Device{{ID: "mouse", Brand: "lamzu", path: "mouse", MouseModel: "INCA", IdentityStatus: IdentityCached}}
+	hw := &recoveryHardware{fakeHardware: base, refresh: func(d Device) Device {
+		return Device{ID: d.ID, path: d.path, Brand: d.Brand, IdentityStatus: IdentityUnavailable}
+	}}
+	e.hw = hw
+	e.step(false)
+	if !e.NotifyMouseActivity("mouse", "") {
+		t.Fatal("expected recovery activity")
+	}
+	e.RefreshDevices()
+	e.step(false)
+	if d := e.Snapshot().Devices[0]; hw.refreshes != 1 || d.IdentityStatus != IdentityCached || d.Applied != nil ||
+		hw.reads != 0 || len(base.writes) != 0 || e.Counters().BatteryQueries != 0 || !e.NeedsRecovery() {
+		t.Fatalf("failed identity refresh escaped the offline gate: %+v", d)
+	}
+	c := e.Snapshot().Config
+	c.AutoEnabled = false
+	if err := e.Update(c); err != nil {
+		t.Fatal(err)
+	}
+	for _, status := range []string{IdentityCached, IdentityUnavailable, IdentityDisconnected} {
+		e.state.Devices[0].IdentityStatus = status
+		if err := e.ApplyManual("mouse", "daily"); err == nil || len(base.writes) != 0 {
+			t.Fatalf("manual write allowed for %s", status)
+		}
+	}
 }

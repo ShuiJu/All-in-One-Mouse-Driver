@@ -11,7 +11,7 @@ import (
 func rapooRTFixture(t testing.TB, tab string) (*nativeUI, hub.Device) {
 	t.Helper()
 	u := uiFixture("rt", "rapoo")
-	devices, err := (readOnlyHardware{allBrands: true}).Discover()
+	devices, err := (readOnlyHardware{allBrands: true}).Discover(nil)
 	if err != nil || len(devices) < 6 {
 		t.Fatalf("missing Rapoo QA devices: %v, %v", devices, err)
 	}
@@ -32,7 +32,7 @@ func rapooRTFixture(t testing.TB, tab string) (*nativeUI, hub.Device) {
 
 func TestRapooRTUnavailableForOtherDevices(t *testing.T) {
 	u := uiFixture("home", "rapoo")
-	devices, err := (readOnlyHardware{allBrands: true}).Discover()
+	devices, err := (readOnlyHardware{allBrands: true}).Discover(nil)
 	if err != nil || len(devices) < 6 {
 		t.Fatalf("missing Rapoo QA devices: %v, %v", devices, err)
 	}
@@ -151,7 +151,7 @@ func TestRapooRTVibrationAndSoundDrafts(t *testing.T) {
 }
 
 func TestQAAllBrandsRapooRTDefaults(t *testing.T) {
-	devices, err := (readOnlyHardware{allBrands: true}).Discover()
+	devices, err := (readOnlyHardware{allBrands: true}).Discover(nil)
 	if err != nil || len(devices) < 6 {
 		t.Fatalf("missing Rapoo QA devices: %v, %v", devices, err)
 	}
@@ -173,7 +173,7 @@ func TestQAAllBrandsRapooRTDefaults(t *testing.T) {
 func rapooVT3sOpticalFixture(t testing.TB, view string, enabled bool) (*nativeUI, hub.Device) {
 	t.Helper()
 	u := uiFixture(view, "rapoo")
-	devices, err := (readOnlyHardware{allBrands: true}).Discover()
+	devices, err := (readOnlyHardware{allBrands: true}).Discover(nil)
 	if err != nil || len(devices) < 6 {
 		t.Fatalf("missing Rapoo QA devices: %v, %v", devices, err)
 	}
@@ -202,6 +202,10 @@ func TestRapooVT3sOpticalToggleAndControls(t *testing.T) {
 		t.Fatal("VT3s with optical mod disabled must hide nav:rt")
 	}
 	clickTuningControl(t, u, "rapooOpticalMod")
+	if u.config.OpticalModEnabled(vt3s) || u.dirty || u.prompt == nil {
+		t.Fatal("optical management changed before confirmation")
+	}
+	clickTuningControl(t, u, "prompt:accept")
 	if !u.config.OpticalModEnabled(vt3s) || !u.dirty {
 		t.Fatalf("clicking rapooOpticalMod did not enable & dirty draft: enabled=%v dirty=%v", u.config.OpticalModEnabled(vt3s), u.dirty)
 	}

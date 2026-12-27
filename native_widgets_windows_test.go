@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"strings"
 	"testing"
 	"time"
 	"unsafe"
@@ -18,13 +19,13 @@ func uiFixture(view, brand string) *nativeUI {
 	_ = c.Bind("notepad.exe", "daily")
 	_ = c.Bind("valorant.exe", "game")
 	_ = c.Bind("apex.exe", "game")
-	devices, _ := (readOnlyHardware{allBrands: brand == "moondrop"}).Discover()
+	devices, _ := (readOnlyHardware{allBrands: brand == "moondrop"}).Discover(nil)
 	if brand == "moondrop" {
 		devices = devices[3:4]
 	} else if brand != "endgame" {
 		devices = []hub.Device{{ID: "test-device", Brand: brand, Name: brand + " device", TrajectorySupported: true, IdentityStatus: hub.IdentityCurrent}}
 	}
-	return &nativeUI{view: view, uiWindow: uiWindow{width: uiWidth, height: uiHeight}, config: hub.Clone(c),
+	return &nativeUI{view: view, uiWindow: uiWindow{width: uiWidth, height: uiHeight}, config: hub.Clone(c), draftBase: c, draftRevision: 1,
 		state: hub.State{Config: c, Devices: devices, Events: []hub.Event{{Time: "12:34:56", Message: "配置已保存"}}}}
 }
 
@@ -320,14 +321,29 @@ func TestNativeEditPoolLifecycle(t *testing.T) {
 	if u.editHandle("powerSaving") != power || u.editHandle("deepSleep") != deep {
 		t.Fatal("layout replaced an existing EDIT slot")
 	}
+	winSetFocus.Call(power)
+	u.editCommand(power, enSetFocus) // STATIC does not forward EDIT notifications.
 	u.toggleDropdown("header:profile")
 	check(power, false)
 	check(deep, true)
 	if u.editHandle("powerSaving") != 0 || u.edits[0].hwnd != power {
 		t.Fatal("popup did not hide and retain the overlapped EDIT")
 	}
-	u.closeDropdown()
+	u.keyDown(vkEscape)
 	check(power, true)
+	if focus, _, _ := user32.NewProc("GetFocus").Call(); focus != power {
+		t.Fatal("Escape lost edit focus")
+	}
+	u.navigate("profiles")
+	if u.editHandle("programFilter") != deep {
+		t.Fatal("program filter allocated another control")
+	}
+	u.programPage = 2
+	winSend.Call(deep, wmSetText, 0, uintptr(unsafe.Pointer(utf("Note"))))
+	u.editCommand(deep, enChange)
+	if u.programPage != 0 || u.text.programMatches != 1 || u.text.programs[0].binding.Process != "notepad.exe" {
+		t.Fatal("typing failed to filter or reset the page")
+	}
 	u.navigate("overview")
 	if u.editHandle("deviceName") != power {
 		t.Fatal("navigation did not reuse the first HWND for a different field")
@@ -492,6 +508,9 @@ func BenchmarkObsidianViews(b *testing.B) {
 					runtime.LockOSThread()
 					defer runtime.UnlockOSThread()
 					u := uiFixture(view, brand)
+					if name == "import-preview" {
+						u.importing = newImport(u.state, u.config)
+					}
 					if brand == "moondrop" && (view == "performance" || view == "parameters") {
 						u.editingProfile = "game"
 					}
@@ -526,6 +545,7 @@ func BenchmarkObsidianViews(b *testing.B) {
 	for _, page := range uiPages {
 		bench(page.id, page.id, "", "endgame")
 	}
+	bench("import-preview", "profiles", "", "endgame")
 	bench("lod-popup-scrolled", "parameters", "lod", "endgame")
 	bench("profile-popup-scrolled", "parameters", "header:profile", "endgame")
 	for _, brand := range []string{"lamzu", "vaxee"} {
@@ -539,6 +559,23 @@ func BenchmarkObsidianViews(b *testing.B) {
 		bench("moondrop-"+page.id, page.id, "", "moondrop")
 	}
 	bench("moondrop-mic-gain-popup-scrolled", "parameters", "micGain", "moondrop")
+	b.Run("long-error-text/render", func(b *testing.B) {
+		runtime.LockOSThread()
+		defer runtime.UnlockOSThread()
+		u := uiFixture("home", "endgame")
+		u.note, u.noteError = strings.Repeat("硬件错误：无线设置读回失败。", 80), true
+		if !u.canvas.ensure(0, u.width, u.height) {
+			b.Fatal("cannot allocate offscreen DIB")
+		}
+		defer u.fonts.destroy()
+		defer u.canvas.destroy()
+		u.layout()
+		u.renderFrame()
+		b.ReportAllocs()
+		for b.Loop() {
+			u.renderFrame()
+		}
+	})
 	benchRapoo := func(name, view, tab string) {
 		b.Run(name, func(b *testing.B) {
 			for _, rebuild := range []bool{false, true} {

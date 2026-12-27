@@ -2,10 +2,14 @@ package hub
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"mousehub/internal/moondrop"
 	"mousehub/internal/rapoo"
@@ -14,18 +18,18 @@ import (
 const maxMoondropMicGain = moondrop.MaxMicGain
 
 type Parameters struct {
-	Mode           string           `json:"mode"`
-	Poll           int              `json:"poll"`
-	MotionSync     bool             `json:"motionSync"`
-	MotionSyncSet  bool             `json:"motionSyncSet,omitempty"` // Rapoo: distinguishes explicit off from a legacy omission.
-	Sleep          int              `json:"sleep"`
-	Trajectory     string           `json:"trajectory"`
-	LOD            int              `json:"lod,omitempty"`
-	PowerSaving    int              `json:"powerSaving,omitempty"`
-	DeepSleep      int              `json:"deepSleep,omitempty"`
-	MicENC         bool             `json:"micEnc,omitempty"`
-	MicGainEnabled bool             `json:"micGainEnabled,omitempty"`
-	MicGain        int              `json:"micGain,omitempty"`       // dB
+	Mode           string                `json:"mode"`
+	Poll           int                   `json:"poll"`
+	MotionSync     bool                  `json:"motionSync"`
+	MotionSyncSet  bool                  `json:"motionSyncSet,omitempty"` // Rapoo: distinguishes explicit off from a legacy omission.
+	Sleep          int                   `json:"sleep"`
+	Trajectory     string                `json:"trajectory"`
+	LOD            int                   `json:"lod,omitempty"`
+	PowerSaving    int                   `json:"powerSaving,omitempty"`
+	DeepSleep      int                   `json:"deepSleep,omitempty"`
+	MicENC         bool                  `json:"micEnc,omitempty"`
+	MicGainEnabled bool                  `json:"micGainEnabled,omitempty"`
+	MicGain        int                   `json:"micGain,omitempty"`       // dB
 	RFPower        string                `json:"rfPower,omitempty"`       // Rapoo
 	RadioProtocol  string                `json:"radioProtocol,omitempty"` // Rapoo
 	RapooRT        rapoo.RTSettings      `json:"rapooRT,omitzero"`        // VT2 RT only; legacy profiles omit it.
@@ -35,17 +39,21 @@ type Profile struct {
 	ID       string                 `json:"id"`
 	Name     string                 `json:"name"`
 	Settings map[string]*Parameters `json:"settings"`
+	// Explicit inheritance is distinct from a legacy Rapoo profile awaiting
+	// its first receiver-specific readback.
+	RapooInherit map[string]bool `json:"rapooInherit,omitempty"`
 }
 type Binding struct {
 	Process   string `json:"process"`
 	ProfileID string `json:"profileID"`
-	Brand     string `json:"brand,omitempty"` // Only needed to retain brand-specific v1 associations.
+	Brand     string `json:"brand,omitempty"`
+	DeviceID  string `json:"deviceID,omitempty"`
 }
 type Config struct {
-	Version     int               `json:"version"`
-	Active      string            `json:"active"` // Fallback profile, never the profile currently being edited.
-	AutoEnabled bool              `json:"autoEnabled"`
-	IntervalMS  int               `json:"intervalMS"` // Retained for v1 compatibility; the engine is event driven.
+	Version          int               `json:"version"`
+	Active           string            `json:"active"` // Fallback profile, never the profile currently being edited.
+	AutoEnabled      bool              `json:"autoEnabled"`
+	IntervalMS       int               `json:"intervalMS"` // Retained for v1 compatibility; the engine is event driven.
 	Profiles         []Profile         `json:"profiles"`
 	Bindings         []Binding         `json:"bindings"`
 	DeviceNames      map[string]string `json:"deviceNames,omitempty"`
@@ -65,14 +73,7 @@ func effectiveParameters(c Config, d Device, p Parameters) Parameters {
 		p.RapooOptical = rapoo.OpticalSettings{}
 		return p
 	}
-	if !p.RapooOptical.Set {
-		p.RapooOptical = rapoo.OpticalSettings{
-			Set:                 true,
-			KeyScanHz:           8000,
-			DisableReleaseFloor: true,
-			ReleaseDebounceMS:   0,
-		}
-	}
+	p.RapooOptical = EffectiveOptical(p.RapooOptical)
 	return p
 }
 
@@ -109,10 +110,6 @@ func defaultRapooParameters(profileID string) *Parameters {
 		return &Parameters{Sleep: 600}
 	}
 	return &Parameters{Sleep: 120}
-}
-
-func defaultMoondropParameters() *Parameters {
-	return &Parameters{MicGainEnabled: true, MicGain: maxMoondropMicGain}
 }
 
 // Fill missing headset settings without changing explicitly saved settings.
@@ -152,6 +149,9 @@ func (p Profile) ForDevice(d Device) Parameters {
 }
 func (p *Profile) EditDevice(d Device) *Parameters {
 	key := DeviceScope(d)
+	if d.Brand == "rapoo" {
+		delete(p.RapooInherit, d.ID)
+	}
 	if p.Settings == nil {
 		p.Settings = make(map[string]*Parameters)
 	}
@@ -176,25 +176,62 @@ func (c Config) Current() Profile {
 	}
 	return p
 }
+func (b Binding) Scope() string {
+	return DeviceScope(Device{Brand: b.Brand, ID: b.DeviceID})
+}
+
+func (b Binding) key() string { return b.Process + "\x00" + b.Scope() }
+
+type ProfileSource uint8
+
+const (
+	SourceDefault ProfileSource = iota
+	SourceGlobal
+	SourceBrand
+	SourceDevice
+)
+
+type Resolution struct {
+	Process, Global, Brand, Device, ProfileID string
+	Reason                                    ProfileSource
+}
+
+// ResolveExplain is a pure lookup, also used to preview an inactive program.
+func (c Config) ResolveExplain(d Device, process string) Resolution {
+	r := Resolution{Process: NormalizeProcess(process), ProfileID: c.Active}
+	for _, b := range c.Bindings {
+		if b.Process != r.Process || b.ProfileID == "" || (b.Brand != "" && b.Brand != d.Brand) {
+			continue
+		}
+		if b.DeviceID != "" && b.DeviceID != d.ID {
+			continue
+		}
+		if _, ok := c.Find(b.ProfileID); !ok {
+			continue
+		}
+		switch {
+		case b.DeviceID != "":
+			r.Device = b.ProfileID
+		case b.Brand != "":
+			r.Brand = b.ProfileID
+		default:
+			r.Global = b.ProfileID
+		}
+	}
+	switch {
+	case r.Device != "":
+		r.ProfileID, r.Reason = r.Device, SourceDevice
+	case r.Brand != "":
+		r.ProfileID, r.Reason = r.Brand, SourceBrand
+	case r.Global != "":
+		r.ProfileID, r.Reason = r.Global, SourceGlobal
+	}
+	return r
+}
+
 func (c Config) Resolve(d Device, process string) (Parameters, string) {
-	id := c.Active
-	process = NormalizeProcess(process)
-	for _, b := range c.Bindings {
-		if b.Process == process && b.ProfileID != "" && b.Brand == "" {
-			id = b.ProfileID
-			break
-		}
-	}
-	for _, b := range c.Bindings {
-		if b.Process == process && b.ProfileID != "" && b.Brand == d.Brand {
-			id = b.ProfileID
-			break
-		}
-	}
-	p, ok := c.Find(id)
-	if !ok {
-		p = c.Current()
-	}
+	r := c.ResolveExplain(d, process)
+	p, _ := c.Find(r.ProfileID)
 	return p.ForDevice(d), p.ID
 }
 
@@ -223,6 +260,17 @@ func (c *Config) Bind(process, id string) error {
 // BindScoped updates or adds only the given (process, brand) association.
 // A blank brand is global; a blank profile leaves that association unbound.
 func (c *Config) BindScoped(process, brand, id string) error {
+	return c.bindScope(process, brand, "", id)
+}
+
+func (c *Config) BindDevice(process string, d Device, id string) error {
+	if d.Brand == "" || !validID(d.ID) {
+		return fmt.Errorf("请选择设备")
+	}
+	return c.bindScope(process, d.Brand, d.ID, id)
+}
+
+func (c *Config) bindScope(process, brand, deviceID, id string) error {
 	process = NormalizeProcess(process)
 	if !validProcess(process) {
 		return fmt.Errorf("请选择 .exe 程序")
@@ -237,12 +285,12 @@ func (c *Config) BindScoped(process, brand, id string) error {
 	}
 	for i := range c.Bindings {
 		b := &c.Bindings[i]
-		if b.Process == process && b.Brand == brand {
+		if b.Process == process && b.Brand == brand && b.DeviceID == deviceID {
 			b.ProfileID = id
 			return nil
 		}
 	}
-	c.Bindings = append(c.Bindings, Binding{Process: process, Brand: brand, ProfileID: id})
+	c.Bindings = append(c.Bindings, Binding{Process: process, Brand: brand, DeviceID: deviceID, ProfileID: id})
 	return nil
 }
 
@@ -274,8 +322,16 @@ func (c *Config) RemoveProfile(id string) error {
 	}
 	return nil
 }
+func validText(s string, limit int) bool {
+	return utf8.ValidString(s) && utf8.RuneCountInString(s) <= limit && strings.IndexFunc(s, unicode.IsControl) < 0
+}
+
+func validID(s string) bool {
+	return strings.TrimSpace(s) != "" && validText(s, 100)
+}
+
 func validProcess(s string) bool {
-	return s != "" && strings.HasSuffix(s, ".exe") && !strings.ContainsAny(s, "\r\n\x00")
+	return s != "" && strings.HasSuffix(s, ".exe") && validText(s, 255)
 }
 func validateParams(brand string, p Parameters) error {
 	if brand == "lamzu" {
@@ -418,6 +474,16 @@ func (c *Config) Validate() error {
 	if c.Version != 2 {
 		return fmt.Errorf("不支持的配置版本")
 	}
+	for id, name := range c.DeviceNames {
+		if !validID(id) || !validText(name, 60) {
+			return fmt.Errorf("设备名称或编号无效")
+		}
+	}
+	for id := range c.DeviceOpticalMod {
+		if !validID(id) {
+			return fmt.Errorf("光微动设备编号无效")
+		}
+	}
 	ensureEndgameParameters(c)
 	ensureMoondropParameters(c)
 	if c.IntervalMS < 250 || c.IntervalMS > 10000 {
@@ -432,17 +498,22 @@ func (c *Config) Validate() error {
 		if _, ok := p.Settings["rapoo"]; !ok {
 			p.Settings["rapoo"] = defaultRapooParameters(p.ID)
 		}
-		p.Name = strings.TrimSpace(p.Name)
-		if p.ID == "" || len(p.ID) > 100 || seen[p.ID] || p.Name == "" || len([]rune(p.Name)) > 60 {
+		if !validID(p.ID) || seen[p.ID] || !validText(p.Name, 60) || strings.TrimSpace(p.Name) == "" {
 			return fmt.Errorf("配置名称或编号无效/重复")
 		}
+		p.Name = strings.TrimSpace(p.Name)
 		seen[p.ID] = true
+		for id, inherit := range p.RapooInherit {
+			if !inherit || !validID(id) || p.Settings["rapoo:"+id] != nil {
+				return fmt.Errorf("雷柏设备继承设置无效")
+			}
+		}
 		if p.Settings["lamzu"] == nil || p.Settings["vaxee"] == nil || p.Settings["endgame"] == nil || p.Settings["moondrop"] == nil {
 			return fmt.Errorf("配置缺少设备参数")
 		}
 		for key, v := range p.Settings {
-			brand := strings.SplitN(key, ":", 2)[0]
-			if brand == "" || !validBindingBrand(brand) || v == nil {
+			brand, id, scoped := strings.Cut(key, ":")
+			if (scoped && !validID(id)) || brand == "" || !validBindingBrand(brand) || v == nil {
 				return fmt.Errorf("未知设备参数")
 			}
 			if err := validateParams(brand, *v); err != nil {
@@ -459,13 +530,16 @@ func (c *Config) Validate() error {
 	keys := map[string]bool{}
 	for i := range c.Bindings {
 		b := &c.Bindings[i]
+		if strings.IndexFunc(b.Process, unicode.IsControl) >= 0 {
+			return fmt.Errorf("关联程序无效")
+		}
 		b.Process = NormalizeProcess(b.Process)
-		key := b.Process + "|" + b.Brand
+		key := b.key()
 		if !validProcess(b.Process) || keys[key] {
 			return fmt.Errorf("关联程序无效或重复")
 		}
 		keys[key] = true
-		if !validBindingBrand(b.Brand) {
+		if !validBindingBrand(b.Brand) || (b.DeviceID != "" && (b.Brand == "" || !validID(b.DeviceID))) {
 			return fmt.Errorf("关联设备无效")
 		}
 		if b.ProfileID != "" && !seen[b.ProfileID] {
@@ -487,9 +561,12 @@ func Clone(c Config) Config {
 	out.Profiles = append([]Profile(nil), c.Profiles...)
 	out.Bindings = append([]Binding{}, c.Bindings...)
 	for i, p := range c.Profiles {
+		out.Profiles[i].RapooInherit = maps.Clone(p.RapooInherit)
 		out.Profiles[i].Settings = map[string]*Parameters{}
 		for k, v := range p.Settings {
-			if v != nil {
+			if v == nil {
+				out.Profiles[i].Settings[k] = nil
+			} else {
 				x := *v
 				out.Profiles[i].Settings[k] = &x
 			}
@@ -506,7 +583,27 @@ func SaveConfig(path string, c Config) error {
 	if err != nil {
 		return err
 	}
-	if err = os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+	return writeAtomic(path, data)
+}
+
+// Preserve the exact validated file, including legacy omissions. Never replace
+// a good recovery copy with malformed data from an external editor.
+func backupConfig(path string) error {
+	data, err := os.ReadFile(path)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if _, err := DecodeConfig(data); err != nil {
+		return fmt.Errorf("原配置损坏，已取消替换：%w", err)
+	}
+	return writeAtomic(path+".bak", data)
+}
+
+func writeAtomic(path string, data []byte) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 		return err
 	}
 	f, err := os.CreateTemp(filepath.Dir(path), ".mousehub-*.tmp")
@@ -546,13 +643,13 @@ func LoadConfig(path string) (Config, error) {
 	if header.Version == 1 {
 		backup, err := os.OpenFile(path+".v1.bak", os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 		if err == nil {
-			_, err = backup.Write(b)
-			closeErr := backup.Close()
-			if err != nil {
-				return c, err
+			if _, err = backup.Write(b); err == nil {
+				err = backup.Sync()
 			}
-			if closeErr != nil {
-				return c, closeErr
+			closeErr := backup.Close()
+			if err != nil || closeErr != nil {
+				os.Remove(backup.Name())
+				return c, errors.Join(err, closeErr)
 			}
 		} else if !os.IsExist(err) {
 			return c, err

@@ -4,8 +4,8 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"mousehub/internal/platform"
 	"time"
-	"unsafe"
 )
 
 // Device identity uses the mouse PID returned by the receiver, not its own USB
@@ -67,32 +67,30 @@ func mouseModel(pid uint16) string {
 	}
 }
 func ReadIdentity(dev VaxeeDeviceInfo) (Identity, error) {
-	length := int(dev.FeatureLen)
-	if length < 7 {
-		return Identity{}, fmt.Errorf("%w: invalid report length %d", ErrIdentityUnavailable, length)
+	request, err := dev.reportBuffer()
+	if err != nil {
+		return Identity{}, fmt.Errorf("%w: %w", ErrIdentityUnavailable, err)
 	}
 	h, err := openHIDPath(dev.Path)
 	if err != nil {
 		return Identity{}, fmt.Errorf("%w: %w", ErrIdentityUnavailable, err)
 	}
 	defer closeHandle(h)
-	request := make([]byte, length)
+	io := platform.HIDFeatures(h)
 	copy(request, []byte{0x0e, 0xa5, 0x0a, 0x01, 0x02})
-	r, _, err := procHidDSetFeature_HID.Call(uintptr(h), uintptr(unsafe.Pointer(&request[0])), uintptr(length))
-	if r == 0 {
-		return Identity{}, fmt.Errorf("%w: HidD_SetFeature failed: %w", ErrIdentityUnavailable, err)
+	if err := io.Set(request); err != nil {
+		return Identity{}, fmt.Errorf("%w: %w", ErrIdentityUnavailable, err)
 	}
-	response := make([]byte, length)
+	response := request
 	var last [12]byte
-	lastLen := min(len(last), length)
+	lastLen := min(len(last), len(response))
 	var readErr error
 	var gotResponse bool
 	for i := 0; i < 4; i++ {
 		time.Sleep(100 * time.Millisecond)
 		clear(response)
 		response[0] = 0x0e
-		r, _, err := procHidDGetFeature_HID.Call(uintptr(h), uintptr(unsafe.Pointer(&response[0])), uintptr(length))
-		if r == 0 {
+		if err := io.Get(response); err != nil {
 			readErr = err
 			continue
 		}
@@ -106,5 +104,5 @@ func ReadIdentity(dev VaxeeDeviceInfo) (Identity, error) {
 	if !gotResponse {
 		return Identity{}, fmt.Errorf("%w: HidD_GetFeature failed: %w", ErrIdentityUnavailable, readErr)
 	}
-	return Identity{}, fmt.Errorf("%w: response=%x", ErrIdentityUnavailable, last[:lastLen])
+	return Identity{}, platform.HIDTimeout.Errorf("%w: response=%x", ErrIdentityUnavailable, last[:lastLen])
 }

@@ -23,7 +23,7 @@ type policyTestHardware struct {
 	watchStarts    chan testBatteryStream
 }
 
-func (h *policyTestHardware) Discover() ([]Device, error) {
+func (h *policyTestHardware) Discover(blocked map[string]bool) ([]Device, error) {
 	h.discovers.Add(1)
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -308,6 +308,7 @@ func TestForegroundBackgroundToggleWatchBatteryConcurrency(t *testing.T) {
 }
 
 type diffCall struct {
+	bank byte
 	id   string
 	prev *Parameters
 	next Parameters
@@ -318,14 +319,13 @@ type diffSpyHardware struct {
 	diffCalls []diffCall
 }
 
-func (h *diffSpyHardware) ApplyDiff(d Device, prev *Parameters, next Parameters) error {
-	var pCopy *Parameters
-	if prev != nil {
-		v := *prev
-		pCopy = &v
+func (h *diffSpyHardware) ApplyRapoo(d Device, prev *rapoo.Baseline, next Parameters) (byte, error) {
+	if prev == nil {
+		return 3, h.Apply(d, next)
 	}
-	h.diffCalls = append(h.diffCalls, diffCall{id: d.ID, prev: pCopy, next: next})
-	return nil
+	p := rapooParameters(prev.Settings)
+	h.diffCalls = append(h.diffCalls, diffCall{id: d.ID, prev: &p, next: next, bank: prev.ActiveBank})
+	return 3, nil
 }
 
 func TestEngineUsesApplyDiffOnlyWithCleanConfirmedBaseline(t *testing.T) {
@@ -365,7 +365,7 @@ func TestEngineUsesApplyDiffOnlyWithCleanConfirmedBaseline(t *testing.T) {
 	// Switch daily -> game with clean baseline -> must use ApplyDiff with prev=daily.
 	fg = "cs2.exe"
 	e.step(false)
-	if len(hw.diffCalls) != 1 || hw.diffCalls[0].prev == nil || *hw.diffCalls[0].prev != daily || hw.diffCalls[0].next != game {
+	if len(hw.diffCalls) != 1 || hw.diffCalls[0].bank != 3 || hw.diffCalls[0].prev == nil || *hw.diffCalls[0].prev != daily || hw.diffCalls[0].next != game {
 		t.Fatalf("profile switch did not use expected diff baseline: %+v", hw.diffCalls)
 	}
 

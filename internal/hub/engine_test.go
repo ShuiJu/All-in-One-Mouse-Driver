@@ -144,21 +144,33 @@ func awaitEngineTestValue[T any](t *testing.T, ch <-chan T, what string) T {
 }
 
 type fakeHardware struct {
-	devices        []Device
-	writes         []string
-	values         []Parameters
-	fail           bool
-	discoverErr    error
-	batteries      int
-	beforeDiscover func()
-	beforeApply    func(Device, Parameters)
+	devices            []Device
+	writes             []string
+	values             []Parameters
+	fail               bool
+	discoverErr        error
+	batteries          int
+	discoveryConflicts map[string]bool
+	beforeDiscover     func()
+	beforeApply        func(Device, Parameters)
 }
 
-func (f *fakeHardware) Discover() ([]Device, error) {
+func (f *fakeHardware) Discover(blocked map[string]bool) ([]Device, error) {
+	f.discoveryConflicts = blocked
 	if f.beforeDiscover != nil {
 		f.beforeDiscover()
 	}
 	return append([]Device{}, f.devices...), f.discoverErr
+}
+
+func (f *fakeHardware) RefreshIdentity(d Device) Device {
+	for _, live := range f.devices {
+		if live.ID == d.ID {
+			return live
+		}
+	}
+	d.IdentityStatus = IdentityUnavailable
+	return d
 }
 
 func (f *fakeHardware) Apply(d Device, p Parameters) error {
@@ -177,6 +189,11 @@ func (f *fakeHardware) Battery(Device) (*int, *bool) {
 	p, charging := 75, false
 	return &p, &charging
 }
+func activateWindow(e *Engine) {
+	e.SetVisible(true)
+	e.SetForeground(true)
+}
+
 func setup(t *testing.T) (*Engine, *fakeHardware, *string, *bool) {
 	t.Helper()
 	fg := "notepad.exe"
@@ -345,8 +362,8 @@ func TestLegacyConflictBlocksWritesAndBatteryRequests(t *testing.T) {
 	e, hw, _, conflict := setup(t)
 	*conflict = true
 	e.Tick()
-	if len(hw.writes) != 0 || hw.batteries != 0 {
-		t.Fatal("communicated while legacy app active")
+	if !hw.discoveryConflicts["lamzu"] || !hw.discoveryConflicts["vaxee"] || len(hw.writes) != 0 || hw.batteries != 0 {
+		t.Fatal("conflicts must cover discovery, writes and battery queries")
 	}
 	*conflict = false
 	e.Tick()
@@ -375,6 +392,11 @@ func TestManualOnlySelectedDeviceAndPause(t *testing.T) {
 	if d := e.Snapshot().Devices[2]; d.Applied == nil || d.Profile != "game" || d.Status != "手动应用成功" {
 		t.Fatalf("manual success not published: %+v", d)
 	}
+	e.step(false)
+	e.Tick()
+	if d := e.Snapshot().Devices[2]; d.Profile != "game" || d.ResolvedProfile != "daily" || len(hw.writes) != before+1 {
+		t.Fatalf("paused resolution replaced the manual profile: %+v", d)
+	}
 	if e.ApplyManual("missing", "game") == nil {
 		t.Fatal("accepted disconnected device")
 	}
@@ -391,7 +413,7 @@ func TestManualOnlySelectedDeviceAndPause(t *testing.T) {
 }
 func TestBatteryCaching(t *testing.T) {
 	e, hw, _, _ := setup(t)
-	e.SetForeground(true)
+	activateWindow(e)
 	e.Tick()
 	e.Tick()
 	if hw.batteries != 3 {
@@ -412,7 +434,7 @@ func TestForegroundEventDoesNotPollBattery(t *testing.T) {
 }
 func TestSnapshotAndUpdateIsolation(t *testing.T) {
 	e, _, _, _ := setup(t)
-	e.SetForeground(true)
+	activateWindow(e)
 	e.Tick()
 	c := e.Snapshot().Config
 	c.DeviceNames["l1"] = "my mouse"
@@ -548,5 +570,16 @@ func TestCorruptConfigNotOverwritten(t *testing.T) {
 	b, _ := os.ReadFile(path)
 	if string(b) != "corrupt" {
 		t.Fatal("corrupt source overwritten")
+	}
+}
+
+func TestShutdownDuringDiscoveryStopsBeforeApply(t *testing.T) {
+	e, hw, _, _ := setup(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	hw.beforeDiscover = cancel
+	e.Run(ctx)
+	if len(hw.writes) != 0 {
+		t.Fatalf("wrote during shutdown: %v", hw.writes)
 	}
 }

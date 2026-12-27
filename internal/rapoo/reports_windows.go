@@ -34,7 +34,7 @@ func batteryReport(buf []byte) (int, *bool, bool) {
 
 func inputReportLength(h syscall.Handle) (int, error) {
 	var data uintptr
-	if r, _, err := reportPreparsed.Call(uintptr(h), uintptr(unsafe.Pointer(&data))); byte(r) == 0 {
+	if r, _, err := reportPreparsed.Call(uintptr(h), uintptr(unsafe.Pointer(&data))); !platform.HIDBoolean(r) {
 		return 0, fmt.Errorf("HidD_GetPreparsedData: %w", err)
 	}
 	defer reportFree.Call(data)
@@ -62,7 +62,7 @@ func WatchBattery(ctx context.Context, d DeviceInfo, report func(percent int, ch
 		return fmt.Errorf("未找到雷柏电量报告接口")
 	}
 	if platform.LegacyProcesses()["rapoo"] {
-		return fmt.Errorf("请先退出雷柏 A HUB 或 RAPOO AHUB 2.0")
+		return platform.HIDConflict.Errorf("请先退出雷柏 A HUB 或 RAPOO AHUB 2.0")
 	}
 	path, err := syscall.UTF16PtrFromString(d.ReportPath)
 	if err != nil {
@@ -123,6 +123,11 @@ func WatchBattery(ctx context.Context, d DeviceInfo, report func(percent int, ch
 		}
 		if n == 0 {
 			return io.EOF
+		}
+		// Input collections can multiplex shorter report IDs. Validate
+		// the actual packet against the battery format below.
+		if n > uint32(len(buf)) {
+			return platform.HIDProtocol.Errorf("invalid input length %d", n)
 		}
 		if percent, charging, ok := batteryReport(buf[:n]); ok {
 			report(percent, charging)

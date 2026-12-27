@@ -10,12 +10,12 @@ import (
 
 type opticalTestHardware struct {
 	rapooProfileTestHardware
-	includeOpticalReads  []bool
-	optProfileReads      []bool
-	diffCalls            int
-	applyCalls           int
-	lastPrev             *Parameters
-	lastNext             Parameters
+	includeOpticalReads []bool
+	optProfileReads     []bool
+	diffCalls           int
+	applyCalls          int
+	lastPrev            *Parameters
+	lastNext            Parameters
 }
 
 func (h *opticalTestHardware) ReadSettings(d Device) (Parameters, error) {
@@ -44,16 +44,66 @@ func (h *opticalTestHardware) Apply(d Device, p Parameters) error {
 	return h.fakeHardware.Apply(d, p)
 }
 
-func (h *opticalTestHardware) ApplyDiff(d Device, prev *Parameters, next Parameters) error {
-	h.diffCalls++
-	if prev != nil {
-		cp := *prev
-		h.lastPrev = &cp
-	} else {
-		h.lastPrev = nil
+func (h *opticalTestHardware) ApplyRapoo(d Device, prev *rapoo.Baseline, next Parameters) (byte, error) {
+	if prev == nil {
+		return 0, h.Apply(d, next)
 	}
+	h.diffCalls++
+	cp := rapooParameters(prev.Settings)
+	h.lastPrev = &cp
 	h.lastNext = next
-	return h.fakeHardware.Apply(d, next)
+	return 0, h.fakeHardware.Apply(d, next)
+}
+
+func (h *opticalTestHardware) ReadRapooSettings(d Device, enabled bool) (Parameters, byte, error) {
+	p, err := h.ReadSettingsOpt(d, enabled)
+	return p, 0, err
+}
+
+func TestVT3sReconnectStoredScanDoesNotProveLiveRate(t *testing.T) {
+	for _, hz := range []int{0, 1000, 8000} {
+		d := Device{ID: "vt3s", path: "same", Brand: "rapoo", MousePID: rapoo.PID}
+		hw := &opticalTestHardware{}
+		hw.devices = []Device{d}
+		e, err := NewEngine(filepath.Join(t.TempDir(), "config.json"), hw, func() (string, error) { return "app.exe", nil }, func() map[string]bool { return nil })
+		if err != nil {
+			t.Fatal(err)
+		}
+		c := e.Snapshot().Config
+		c.DeviceOpticalMod[d.ID] = hz != 0
+		for _, profile := range c.Profiles {
+			p := completeVT3sBase(120)
+			p.RapooOptical = rapoo.OpticalSettings{Set: true, KeyScanHz: max(1000, hz)}
+			*profile.EditDevice(d) = p
+		}
+		if err := e.Update(c); err != nil {
+			t.Fatal(err)
+		}
+		e.step(false)
+		hw.actual = hw.lastNext
+		e.DeviceRemoved(d.path, "")
+		e.step(false)
+		want := 1
+		if hz > 1000 {
+			want++
+		}
+		if hw.applyCalls != want || hw.diffCalls != 0 || len(hw.includeOpticalReads) != 1 ||
+			hw.includeOpticalReads[0] != (hz != 0) || hw.lastNext.RapooOptical.Set != (hz != 0) {
+			t.Fatalf("hz=%d full=%d diff=%d reads=%v target=%+v", hz, hw.applyCalls, hw.diffCalls, hw.includeOpticalReads, hw.lastNext)
+		}
+		// Even a stale cache with the correct bank cannot authorize a diff.
+		stale := e.last[d.ID]
+		stale.generation--
+		e.last[d.ID] = stale
+		c.Profiles[0].EditDevice(d).Sleep = 240
+		if err := e.Update(c); err != nil {
+			t.Fatal(err)
+		}
+		e.step(false)
+		if hw.applyCalls != want+1 || hw.diffCalls != 0 {
+			t.Fatal("stale session authorized diff")
+		}
+	}
 }
 
 func completeVT3sBase(sleep int) Parameters {
@@ -97,7 +147,7 @@ func TestVT3sOpticalModConfigPersistenceCloneAndValidate(t *testing.T) {
 		t.Fatal("VT2 RT must never report OpticalModEnabled=true")
 	}
 	effVT2 := effectiveParameters(loaded, vt2, Parameters{
-		Sleep:   120,
+		Sleep:        120,
 		RapooOptical: rapoo.OpticalSettings{Set: true, KeyScanHz: 8000, DisableReleaseFloor: true},
 	})
 	if effVT2.RapooOptical.Set {
@@ -141,6 +191,7 @@ func TestVT3sOpticalModGatingDiffAndCacheInvalidation(t *testing.T) {
 	if hw.applyCalls != 1 || hw.lastNext.RapooOptical.Set {
 		t.Fatalf("disabled optical mod leaked to Apply: calls=%d opt=%+v", hw.applyCalls, hw.lastNext.RapooOptical)
 	}
+	activateWindow(e)
 	e.RefreshDevices()
 	e.step(false)
 	if len(hw.includeOpticalReads) != 1 || hw.includeOpticalReads[0] {

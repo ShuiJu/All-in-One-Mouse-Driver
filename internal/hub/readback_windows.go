@@ -6,9 +6,15 @@ import (
 	"mousehub/internal/endgame"
 	"mousehub/internal/lamzu"
 	"mousehub/internal/moondrop"
+	"mousehub/internal/platform"
 	"mousehub/internal/rapoo"
 	"mousehub/internal/vaxee"
 )
+
+func (WindowsHardware) ReadRapooSettings(d Device, includeOptical bool) (Parameters, byte, error) {
+	s, slot, err := rapoo.ReadSettingsBank(d.hid.r, includeOptical)
+	return rapooParameters(s), slot, err
+}
 
 func (WindowsHardware) ReadSettings(d Device) (Parameters, error) {
 	return (WindowsHardware{}).ReadSettingsOpt(d, false)
@@ -42,7 +48,7 @@ func (WindowsHardware) ReadSettingsOpt(d Device, includeOptical bool) (Parameter
 				return p, err
 			}
 			if len(b) < 6 || b[3] != 1 || b[4] != 1 {
-				return p, fmt.Errorf("unsupported VAXEE response for %02x", cmd)
+				return p, platform.HIDUnsupported.Errorf("unsupported VAXEE response for %02x", cmd)
 			}
 			values[cmd] = b
 		}
@@ -50,7 +56,7 @@ func (WindowsHardware) ReadSettingsOpt(d Device, includeOptical bool) (Parameter
 		p.Poll = polls[values[7][5]]
 		mode := values[8][5]
 		if mode < 1 || mode > 4 || p.Poll == 0 {
-			return p, fmt.Errorf("unknown VAXEE performance response")
+			return p, platform.HIDProtocol.Errorf("unknown VAXEE performance response")
 		}
 		p.Mode = "standard"
 		if mode == 1 || mode == 3 {
@@ -63,7 +69,7 @@ func (WindowsHardware) ReadSettingsOpt(d Device, includeOptical bool) (Parameter
 		case 1:
 			p.Trajectory = "stable"
 		default:
-			return p, fmt.Errorf("unknown VAXEE trajectory response")
+			return p, platform.HIDProtocol.Errorf("unknown VAXEE trajectory response")
 		}
 		return p, nil
 	}
@@ -86,11 +92,6 @@ func (WindowsHardware) ReadRapooProfileDefaultsOpt(d Device, includeOptical bool
 	return rapooParameters(s), bank, err
 }
 
-// PreserveRapooModes restores the full per-rate mode bank after a verification sweep.
-func (WindowsHardware) PreserveRapooModes(d Device) (func() error, error) {
-	return rapoo.PreserveModes(d.hid.r)
-}
-
 func readLamzuSettings(d Device, readTrajectory bool) (Parameters, error) {
 	var p Parameters
 	values := map[byte][]byte{}
@@ -100,18 +101,18 @@ func readLamzuSettings(d Device, readTrajectory bool) (Parameters, error) {
 			return p, err
 		}
 		if len(b) < 9 || b[6] != 1 {
-			return p, fmt.Errorf("unsupported LAMZU profile response")
+			return p, platform.HIDUnsupported.Errorf("unsupported LAMZU profile response")
 		}
 		values[cmd] = b
 	}
 	polls := map[byte]int{1: 1000, 0x10: 1000, 0x20: 2000, 0x40: 4000, 0x80: 8000}
 	p.Poll = polls[values[0x80][7]]
 	if p.Poll == 0 {
-		return p, fmt.Errorf("unknown LAMZU polling response")
+		return p, platform.HIDProtocol.Errorf("unknown LAMZU polling response")
 	}
 	high, tracking, ms := values[0x8b][7], values[0x93][7], values[0x89][7]
 	if high > 1 || tracking > 1 || ms > 1 {
-		return p, fmt.Errorf("unknown LAMZU mode response")
+		return p, platform.HIDProtocol.Errorf("unknown LAMZU mode response")
 	}
 	p.Mode = "office"
 	if high == 1 {
@@ -119,7 +120,7 @@ func readLamzuSettings(d Device, readTrajectory bool) (Parameters, error) {
 	}
 	if tracking == 1 {
 		if high != 1 {
-			return p, fmt.Errorf("unsupported LAMZU mode combination")
+			return p, platform.HIDUnsupported.Errorf("unsupported LAMZU mode combination")
 		}
 		p.Mode = "20000fps"
 	}
@@ -152,7 +153,7 @@ func verifyApplied(d Device, want Parameters) error {
 		return fmt.Errorf("设置已发送，但读回未确认：%w", err)
 	}
 	if !matchesParameters(d.Brand, actual, want) {
-		return fmt.Errorf("设置读回不一致：期望 %+v，实际 %+v", want, actual)
+		return platform.HIDVerification.Errorf("设置读回不一致：期望 %+v，实际 %+v", want, actual)
 	}
 	return nil
 }

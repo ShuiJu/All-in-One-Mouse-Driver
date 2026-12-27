@@ -3,8 +3,8 @@
 package lamzu
 
 import (
+	"mousehub/internal/platform"
 	"time"
-	"unsafe"
 )
 
 func buildBatteryRequest(length int) []byte {
@@ -21,10 +21,10 @@ func buildBatteryRequest(length int) []byte {
 // It does SetFeature(0x83) once then polls GetFeature on the same handle,
 // skipping ACK frames (a0) until a data frame contains: a1 00 02 02 00 83 [chg] [pct].
 func ReadBattery(dev LamzuDeviceInfo) (percent int, charging bool, ok bool) {
-	if !IsControlDevice(dev) || dev.FeatureLen < 9 {
+	flen, err := dev.reportLength()
+	if err != nil {
 		return 0, false, false
 	}
-	flen := int(dev.FeatureLen)
 
 	h, err := openHIDPath(dev.Path)
 	if err != nil {
@@ -32,29 +32,15 @@ func ReadBattery(dev LamzuDeviceInfo) (percent int, charging bool, ok bool) {
 	}
 	defer closeHandle(h)
 
-	set := buildBatteryRequest(flen)
-
-	r1, _, _ := procHidDSetFeature_HID.Call(
-		uintptr(h),
-		uintptr(unsafe.Pointer(&set[0])),
-		uintptr(len(set)),
-	)
-	if r1 == 0 {
+	io := platform.HIDFeatures(h)
+	buf := buildBatteryRequest(flen)
+	if err := io.Set(buf); err != nil {
 		return 0, false, false
 	}
 
-	// --- Poll GetFeature on the same handle ---
-	// Empirically needed because device may reply ACK (a0) / current-state pages first.
 	for attempt := 0; attempt < 25; attempt++ {
-		buf := make([]byte, flen)
-		buf[0] = 0x00 // reportID=0
-
-		r2, _, _ := procHidDGetFeature_HID.Call(
-			uintptr(h),
-			uintptr(unsafe.Pointer(&buf[0])),
-			uintptr(len(buf)),
-		)
-		if r2 == 0 {
+		clear(buf)
+		if err := io.Get(buf); err != nil {
 			time.Sleep(10 * time.Millisecond)
 			continue
 		}

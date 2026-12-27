@@ -2,10 +2,10 @@ package endgame
 
 import (
 	"fmt"
+	"mousehub/internal/platform"
 	"sync"
 	"syscall"
 	"time"
-	"unsafe"
 )
 
 const (
@@ -33,21 +33,13 @@ type featureTransport interface {
 type hidTransport struct{ handle syscall.Handle }
 
 func (h hidTransport) Set(b []byte) error {
-	r, _, err := procHidDSetFeature_HID.Call(uintptr(h.handle), uintptr(unsafe.Pointer(&b[0])), uintptr(len(b)))
-	if r == 0 {
-		return fmt.Errorf("Endgame Gear 写入失败: %w", err)
-	}
-	return nil
+	return platform.HIDFeatures(h.handle).Set(b)
 }
 
 func (h hidTransport) Get(id byte, length int) ([]byte, error) {
 	b := make([]byte, length)
 	b[0] = id
-	r, _, err := procHidDGetFeature_HID.Call(uintptr(h.handle), uintptr(unsafe.Pointer(&b[0])), uintptr(len(b)))
-	if r == 0 {
-		return nil, fmt.Errorf("Endgame Gear 读取失败: %w", err)
-	}
-	return b, nil
+	return b, platform.HIDFeatures(h.handle).Get(b)
 }
 
 func openDevice(d DeviceInfo) (hidTransport, error) {

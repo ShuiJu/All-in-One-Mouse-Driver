@@ -16,7 +16,12 @@ var winCreate = user32.NewProc("CreateWindowExW")
 var winPost = user32.NewProc("PostMessageW")
 var winSend = user32.NewProc("SendMessageW")
 var winShow = user32.NewProc("ShowWindow")
+var winGetForegroundWindow = user32.NewProc("GetForegroundWindow")
 var winTrayIcon = shell32.NewProc("Shell_NotifyIconW")
+var winGetMessage = user32.NewProc("GetMessageW")
+var winTranslateMessage = user32.NewProc("TranslateMessage")
+var winDispatchMessage = user32.NewProc("DispatchMessageW")
+var winIsDialogMessage = user32.NewProc("IsDialogMessageW")
 var gdiStock = gdi.NewProc("GetStockObject")
 var gdiSetBkColor = gdi.NewProc("SetBkColor")
 var gdiSetBrushColor = gdi.NewProc("SetDCBrushColor")
@@ -45,6 +50,7 @@ const (
 	wmRButtonUp       = 0x0205
 	wmMouseWheel      = 0x020A
 	wmCaptureChanged  = 0x0215
+	wmPowerBroadcast  = 0x0218
 	wmDeviceChange    = 0x0219
 	wmMouseLeave      = 0x02A3
 	wmDPIChanged      = 0x02E0
@@ -79,6 +85,10 @@ const (
 	nifTip                = 4
 	nimAdd                = 0
 	nimDelete             = 2
+	pbtAPMSuspend         = 0x0004
+	pbtAPMResumeSuspend   = 0x0007
+	pbtAPMResumeAutomatic = 0x0012
+	dbtDevNodesChanged    = 0x0007
 	dbtDeviceArrival      = 0x8000
 	dbtRemoveComplete     = 0x8004
 	dbtDevInterface       = 5
@@ -143,8 +153,10 @@ type uiWindow struct {
 	taskbarMessage          uint32
 	windowProfile           string
 	visible                 bool
+	foregroundActive        bool
 	width, height           int
 	canvas                  renderCanvas
+	sceneDirty              bool
 	fonts                   fontCache
 	closeOnce               sync.Once
 }
@@ -157,6 +169,12 @@ type uiInteraction struct {
 	editSpecs                           []uiEditSpec
 	building, syncingEdits              bool
 	focusEdit                           string
+	prompt                              *uiPrompt
+	importing                           *uiImport
+	menuFocus                           uiEditKey
+	menuCursor                          int
+	pressTarget                         uiEditContext
+	programFilter                       string
 	hoverID, pressID                    string
 	menuID                              string
 	menuScroll, wheelDelta              int
@@ -166,10 +184,13 @@ type uiInteraction struct {
 }
 
 type uiAsync struct {
-	engine                               *hub.Engine
-	results                              chan uiWorkResult
-	busy                                 bool
-	recoveryInput, recoveryInputNotified bool
+	engine          *hub.Engine
+	results         chan uiWorkResult
+	busy            bool
+	recoveryInput   bool
+	rawReader       rawInputReader
+	recoveryCache   recoveryInputCache
+	automaticResume bool
 }
 
 type nativeUI struct {
@@ -179,11 +200,17 @@ type nativeUI struct {
 
 	state                                hub.State
 	config                               hub.Config
+	draftBase                            hub.Config
+	draftRevision                        uint64
 	data, view                           string
 	brand, selected                      string
 	editingProfile                       string
+	previewProgram                       string
+	copyTarget                           string
+	diffPage                             int
 	rapooRTTab                           string
 	profilePage, programPage, devicePage int
+	activityPage                         int
 	dirty                                bool
 	note                                 string
 	noteError                            bool
@@ -196,10 +223,9 @@ func newNativeUI(e *hub.Engine, data string) (*nativeUI, error) {
 		uiWindow: uiWindow{width: uiWidth, height: uiHeight},
 		uiAsync:  uiAsync{engine: e, results: make(chan uiWorkResult, 1)},
 		data:     data, view: "home", brand: "lamzu",
-		upd:      uiUpdateState{notices: make(chan uiUpdateNotice, 16)},
 	}
 	u.state = e.Snapshot()
-	u.config = hub.Clone(u.state.Config)
+	u.loadDraft()
 	u.editingProfile = u.config.Active
 	nativeCurrent = u
 	enableModernDPI()
@@ -262,7 +288,13 @@ func newNativeUI(e *hub.Engine, data string) (*nativeUI, error) {
 		return u, nil
 	}
 	u.hookCallback = syscall.NewCallback(func(h uintptr, event uint32, window uintptr, obj, child int32, thread, ms uint32) uintptr {
-		e.Wake()
+		// Out-of-context events run on this UI thread and can lag activation.
+		if u.visible {
+			u.syncForeground(true)
+		}
+		if !u.foregroundActive {
+			e.Wake()
+		}
 		return 0
 	})
 	u.hook, _, _ = user32.NewProc("SetWinEventHook").Call(eventSystemForeground, eventSystemForeground, 0, u.hookCallback, 0, 0, wineventOutOfContext)
@@ -277,7 +309,11 @@ func newNativeUI(e *hub.Engine, data string) (*nativeUI, error) {
 	}
 	filter := devFilter{Type: dbtDevInterface, Class: syscall.GUID{Data1: 0x4d1e55b2, Data2: 0xf16f, Data3: 0x11cf, Data4: [8]byte{0x88, 0xcb, 0, 0x11, 0x11, 0, 0, 0x30}}}
 	filter.Size = uint32(unsafe.Sizeof(filter))
-	u.deviceNotify, _, _ = user32.NewProc("RegisterDeviceNotificationW").Call(u.hwnd, uintptr(unsafe.Pointer(&filter)), 0)
+	u.deviceNotify, _, err = user32.NewProc("RegisterDeviceNotificationW").Call(u.hwnd, uintptr(unsafe.Pointer(&filter)), 0)
+	if u.deviceNotify == 0 {
+		u.note, u.noteError = "设备热插拔通知不可用，重新激活窗口可刷新设备", true
+		log.Printf("RegisterDeviceNotificationW failed, HID hotplug notifications unavailable: %v", err)
+	}
 	started = true
 	return u, nil
 }
@@ -300,17 +336,20 @@ func nativeWndProc(hwnd, msg, wp, lp uintptr) uintptr {
 	}
 	switch msg {
 	case wmActivateApp:
-		if wp != 0 {
-			u.engine.SetForeground(true)
-			u.engine.RefreshDevices()
-		} else {
-			u.engine.SetForeground(false)
+		// The hidden tray menu also calls SetForegroundWindow.
+		u.syncForeground(wp != 0)
+		if wp == 0 {
 			u.cancelDrag()
 		}
+	case wmInputDeviceChange:
+		u.recoveryCache = recoveryInputCache{}
+		return 0
 	case wmInput:
-		if u.recoveryInput && !u.recoveryInputNotified && u.engine.NeedsRecovery() {
-			if path := rawInputDevicePath(lp); path != "" {
-				u.recoveryInputNotified = u.engine.NotifyMouseActivity(path, platform.InterfaceContainerID(path))
+		if u.recoveryInput {
+			if u.engine.NeedsRecovery() {
+				u.recoveryCache.activity(u.engine, u.rawReader.mouseHandle(lp), resolveRawMouse)
+			} else {
+				u.syncRecoveryInput(false)
 			}
 		}
 		// Foreground WM_INPUT needs DefWindowProc to release OS resources.
@@ -337,6 +376,7 @@ func nativeWndProc(hwnd, msg, wp, lp uintptr) uintptr {
 				shown, _, _ := winIsVisible.Call(hwnd)
 				if shown != 0 {
 					u.resumeCanvas()
+					u.syncForeground(true)
 				}
 			}
 			if u.visible {
@@ -407,15 +447,27 @@ func nativeWndProc(hwnd, msg, wp, lp uintptr) uintptr {
 		u.hide()
 		return 0
 	case wmDestroy:
+		u.stopUpdates()
 		user32.NewProc("PostQuitMessage").Call(0)
 		return 0
+	case wmPowerBroadcast:
+		if !qaMode {
+			u.powerEvent(wp)
+		}
+		return 1
 	case wmDeviceChange:
 		if qaMode {
 			return 0
 		}
+		if wp == dbtRemoveComplete || wp == dbtDeviceArrival || wp == dbtDevNodesChanged {
+			u.recoveryCache = recoveryInputCache{}
+		}
 		if wp == dbtRemoveComplete {
 			path := deviceNotificationPath(lp)
 			u.engine.DeviceRemoved(path, platform.InterfaceContainerID(path))
+			if u.visible {
+				u.onEngineUpdate()
+			}
 		}
 		if wp == dbtDeviceArrival {
 			u.engine.DevicesChanged()
@@ -543,6 +595,7 @@ func deviceNotificationPath(lp uintptr) string {
 	return "" // No NUL within the advertised size.
 }
 func (u *nativeUI) run(hidden bool) {
+	defer u.stopUpdates() // Also covers GetMessage failure or an external WM_QUIT.
 	if hidden {
 		u.hide()
 	} else {
@@ -550,7 +603,7 @@ func (u *nativeUI) run(hidden bool) {
 	}
 	var m winMsg
 	for {
-		r, _, err := user32.NewProc("GetMessageW").Call(uintptr(unsafe.Pointer(&m)), 0, 0, 0)
+		r, _, err := winGetMessage.Call(uintptr(unsafe.Pointer(&m)), 0, 0, 0)
 		if int32(r) < 0 {
 			log.Printf("GetMessageW: %v", err)
 		}
@@ -562,16 +615,41 @@ func (u *nativeUI) run(hidden bool) {
 		}
 		var handled uintptr
 		if u.focusEdit != "" || m.Message == wmKeyDown && m.W == vkTab {
-			handled, _, _ = user32.NewProc("IsDialogMessageW").Call(u.hwnd, uintptr(unsafe.Pointer(&m)))
+			handled, _, _ = winIsDialogMessage.Call(u.hwnd, uintptr(unsafe.Pointer(&m)))
 		}
 		if handled == 0 {
-			user32.NewProc("TranslateMessage").Call(uintptr(unsafe.Pointer(&m)))
-			user32.NewProc("DispatchMessageW").Call(uintptr(unsafe.Pointer(&m)))
+			winTranslateMessage.Call(uintptr(unsafe.Pointer(&m)))
+			winDispatchMessage.Call(uintptr(unsafe.Pointer(&m)))
 		}
 	}
 }
 func (u *nativeUI) notify() { winPost.Call(u.hwnd, appUpdate, 0, 0) }
+
+// Windows can follow an automatic resume with a user-present resume,
+// even after the first rediscovery has already completed.
+func (u *nativeUI) powerEvent(event uintptr) {
+	switch event {
+	case pbtAPMSuspend:
+		u.automaticResume = false
+		return
+	case pbtAPMResumeAutomatic:
+		u.automaticResume = true
+	case pbtAPMResumeSuspend:
+		if u.automaticResume {
+			u.automaticResume = false
+			return
+		}
+	default:
+		return
+	}
+	u.recoveryCache = recoveryInputCache{}
+	u.engine.Resume()
+}
+
 func (u *nativeUI) syncRecoveryInput(enabled bool) {
+	if !enabled || u.recoveryCache.generation != u.engine.RecoveryGeneration() {
+		u.recoveryCache = recoveryInputCache{}
+	}
 	if u.recoveryInput == enabled {
 		return
 	}
@@ -585,30 +663,12 @@ func (u *nativeUI) syncRecoveryInput(enabled bool) {
 }
 
 func (u *nativeUI) updateWindowTitle(state hub.State) {
-	id := state.Config.Active
-	if state.Config.AutoEnabled {
-		device := hub.Device{Brand: u.brand}
-		for i := range state.Devices {
-			if state.Devices[i].ID == u.selected {
-				device = state.Devices[i]
-				break
-			}
-		}
-		if device.Profile != "" {
-			id = device.Profile
-		} else {
-			_, id = state.Config.Resolve(device, state.Foreground)
-		}
-	}
-	profile, ok := state.Config.Find(id)
-	if !ok {
-		profile, ok = state.Config.Find(state.Config.Active)
-	}
-	if !ok || u.hwnd == 0 || u.windowProfile == profile.Name {
+	name := u.committedProfileName(state)
+	if u.hwnd == 0 || u.windowProfile == name {
 		return
 	}
-	winSend.Call(u.hwnd, wmSetText, 0, uintptr(unsafe.Pointer(utf(windowTitle()+": "+profile.Name))))
-	u.windowProfile = profile.Name
+	winSend.Call(u.hwnd, wmSetText, 0, uintptr(unsafe.Pointer(utf(windowTitle()+": "+name))))
+	u.windowProfile = name
 }
 func (u *nativeUI) onEngineUpdate() {
 	var result uiWorkResult
@@ -618,10 +678,13 @@ func (u *nativeUI) onEngineUpdate() {
 		completed = true
 	default:
 	}
-	next := u.engine.Snapshot()
 	if completed {
 		u.busy, u.note, u.noteError = false, result.note, result.failed
+		if result.preview != nil && u.visible {
+			u.importing = result.preview
+		}
 		if result.committed {
+			u.importing = nil
 			u.dirty = false
 			u.clearEditDrafts()
 		}
@@ -629,13 +692,20 @@ func (u *nativeUI) onEngineUpdate() {
 	if !qaMode {
 		u.syncRecoveryInput(u.engine.NeedsRecovery())
 	}
-	u.recoveryInputNotified = false
 	if !u.visible {
+		// Hidden clean windows have no scene or draft to reconcile. Recovery
+		// registration above is sufficient until a pending operation completes
+		// or the window is shown again.
+		if !completed && !u.busy && !u.dirty {
+			return
+		}
+		next := u.engine.Snapshot()
 		u.updateWindowTitle(next)
 		return
 	}
+	next := u.engine.Snapshot()
 	// Collect against the old device before layout reassigns the pooled input.
-	if !completed && !u.busy {
+	if u.dirty && !result.committed {
 		if old := u.selectedDevice(); old != nil {
 			retained := false
 			for i := range next.Devices {
@@ -651,7 +721,7 @@ func (u *nativeUI) onEngineUpdate() {
 	}
 	u.state = next
 	if !u.dirty && !u.busy {
-		u.config = hub.Clone(next.Config)
+		u.loadDraft()
 	}
 	u.layout()
 }
@@ -663,11 +733,28 @@ func (u *nativeUI) resumeCanvas() {
 	u.visible = true
 	u.state = u.engine.Snapshot()
 	if !u.dirty && !u.busy {
-		u.config = hub.Clone(u.state.Config)
+		u.loadDraft()
 	}
 	u.engine.SetVisible(true)
-	if !qaMode {
-		u.engine.RefreshDevices()
+}
+
+func (u *nativeUI) syncForeground(active bool) {
+	active = active && u.visible && u.hwnd != 0
+	if active {
+		fg, _, _ := winGetForegroundWindow.Call()
+		active = fg == u.hwnd
+	}
+	if active == u.foregroundActive {
+		return
+	}
+	u.foregroundActive = active
+	if !active && u.upd.task != nil {
+		u.cancelUpdate()
+		u.layout()
+	}
+	u.engine.SetForeground(active)
+	if active {
+		u.maybeAutoCheckUpdate()
 	}
 }
 
@@ -675,12 +762,8 @@ func (u *nativeUI) show() {
 	u.resumeCanvas()
 	u.layout()
 	winShow.Call(u.hwnd, swRestore)
-	if r, _, _ := user32.NewProc("SetForegroundWindow").Call(u.hwnd); r != 0 {
-		u.engine.SetForeground(true)
-	} else if fg, _, _ := user32.NewProc("GetForegroundWindow").Call(); fg == u.hwnd {
-		u.engine.SetForeground(true)
-	}
-	u.maybeAutoCheckUpdate()
+	user32.NewProc("SetForegroundWindow").Call(u.hwnd)
+	u.syncForeground(true)
 }
 
 func (u *nativeUI) hide() {
@@ -689,23 +772,31 @@ func (u *nativeUI) hide() {
 }
 
 func (u *nativeUI) suspendCanvas() {
-	if u.visible && !u.busy {
+	u.stopUpdates()
+	clean := !u.dirty && !u.busy
+	if u.visible && (!u.busy || u.dirty) {
 		u.parkInvalidEdits()
 	}
 	u.visible = false
-	u.engine.SetForeground(false)
 	u.engine.SetVisible(false)
 	u.cancelDrag()
 	u.menuID, u.hoverID, u.pointerInside = "", "", false
+	u.prompt, u.menuFocus, u.importing = nil, uiEditKey{}, nil
 	u.destroyEdits()
 	u.canvas.destroy()
+	u.sceneDirty = true
 	u.fonts.destroy()
 	releaseMouseImages()
 	u.hits, u.popupHits, u.dropdowns, u.editSpecs = nil, nil, nil, nil
 	u.text = uiSceneText{}
+	if clean {
+		u.state = hub.State{}
+		u.config, u.draftBase, u.draftRevision = hub.Config{}, hub.Config{}, 0
+	}
 }
 func (u *nativeUI) cleanup() {
 	u.closeOnce.Do(func() {
+		u.stopUpdates()
 		u.syncRecoveryInput(false)
 		if u.hook != 0 {
 			user32.NewProc("UnhookWinEvent").Call(u.hook)
@@ -744,20 +835,22 @@ func (u *nativeUI) trayMenu() {
 	}
 }
 func (u *nativeUI) quit() {
-	if u.busy {
+	if !u.upd.handoff && u.busy {
 		return
 	}
-	if u.dirty {
+	if !u.upd.handoff && u.dirty {
 		r, _, _ := user32.NewProc("MessageBoxW").Call(u.hwnd, uintptr(unsafe.Pointer(utf("尚有未保存的更改。放弃更改并退出？"))), uintptr(unsafe.Pointer(utf("Mouse Hub"))), mbYesNo|mbIconQuestion)
 		if r != idYes {
 			return
 		}
 	}
+	u.stopUpdates()
 	u.destroyEdits()
 	winDestroy.Call(u.hwnd)
 }
 
 type uiWorkResult struct {
+	preview           *uiImport
 	note              string
 	failed, committed bool
 }
@@ -771,18 +864,24 @@ func (u *nativeUI) work(fn func() error, success string) {
 }
 
 func (u *nativeUI) startWork(fn func() error, pending, success string) {
+	u.runWork(pending, func() uiWorkResult {
+		result := uiWorkResult{note: success, committed: true}
+		if err := fn(); err != nil {
+			_, result.committed = err.(uiApplyError)
+			result.note, result.failed = err.Error(), true
+		}
+		return result
+	})
+}
+
+func (u *nativeUI) runWork(pending string, fn func() uiWorkResult) {
 	if u.busy {
 		return
 	}
 	u.busy, u.note, u.noteError = true, pending, false
 	u.layout()
 	go func() {
-		result := uiWorkResult{note: success, committed: true}
-		if err := fn(); err != nil {
-			_, result.committed = err.(uiApplyError)
-			result.note, result.failed = err.Error(), true
-		}
-		u.results <- result
+		u.results <- fn()
 		u.notify()
 	}()
 }

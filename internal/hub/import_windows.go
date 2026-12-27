@@ -2,6 +2,7 @@ package hub
 
 import (
 	"fmt"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -12,12 +13,30 @@ import (
 var legacyImportSequence atomic.Uint64
 
 func (e *Engine) ImportLegacy(brand, path string) error {
-	c := e.Snapshot().Config
+	snapshot := e.Snapshot()
+	incoming, err := LegacySource(snapshot.Config, brand, path)
+	if err != nil {
+		return err
+	}
+	c := Clone(snapshot.Config)
+	c.Active = incoming.Active
+	c.Profiles = append(c.Profiles, incoming.Profiles...)
+	for _, b := range incoming.Bindings {
+		if err := c.BindScoped(b.Process, b.Brand, b.ProfileID); err != nil {
+			return err
+		}
+	}
+	return e.updateConfig(c, &snapshot, true)
+}
+
+// LegacySource converts a file without committing it. Only the two converted
+// profiles and their scoped associations belong to the external source.
+func LegacySource(c Config, brand, path string) (Config, error) {
 	var imported legacyBrand
 	if brand == "lamzu" {
 		old, err := lamzu.LoadLegacy(path)
 		if err != nil {
-			return err
+			return Config{}, err
 		}
 		convert := func(m lamzu.PerfMode, poll lamzu.PollingRate, ms bool, sleep int) Parameters {
 			mode := "office"
@@ -33,7 +52,7 @@ func (e *Engine) ImportLegacy(brand, path string) error {
 	} else if brand == "vaxee" {
 		old, err := vaxee.LoadLegacy(path)
 		if err != nil {
-			return err
+			return Config{}, err
 		}
 		convert := func(m vaxee.PerfMode, poll vaxee.PollingRate, t vaxee.TrajectoryMode) Parameters {
 			mode := "standard"
@@ -48,7 +67,7 @@ func (e *Engine) ImportLegacy(brand, path string) error {
 		}
 		imported = legacyBrand{Default: convert(old.DefaultMode, old.DefaultPoll, old.DefaultTraj), Game: convert(old.HitMode, old.HitPoll, old.HitTraj), Processes: old.Whitelist}
 	} else {
-		return fmt.Errorf("未知品牌")
+		return Config{}, fmt.Errorf("未知品牌")
 	}
 	base := c.Current()
 	tmp := Clone(Config{Profiles: []Profile{base, base}})
@@ -71,6 +90,15 @@ func (e *Engine) ImportLegacy(brand, path string) error {
 		dailyName = fmt.Sprintf("%s 日常 (%d)", brand, n)
 		gameName = fmt.Sprintf("%s 游戏 (%d)", brand, n)
 	}
+	// Only other brands inherit the fallback's per-device settings. A
+	// same-brand override would mask the imported defaults on that receiver.
+	for _, profile := range tmp.Profiles {
+		for key := range profile.Settings {
+			if strings.HasPrefix(key, brand+":") {
+				delete(profile.Settings, key)
+			}
+		}
+	}
 	daily, game := tmp.Profiles[0], tmp.Profiles[1]
 	daily.ID = id + "-daily"
 	daily.Name = dailyName
@@ -78,17 +106,11 @@ func (e *Engine) ImportLegacy(brand, path string) error {
 	game.ID = id + "-game"
 	game.Name = gameName
 	game.Settings[brand] = &imported.Game
-	c.Profiles = append(c.Profiles, daily, game)
-	c.Active = daily.ID
+	out := Config{Version: 2, Active: daily.ID, AutoEnabled: c.AutoEnabled, IntervalMS: c.IntervalMS, Profiles: []Profile{daily, game}}
 	for _, proc := range imported.Processes {
-		proc = NormalizeProcess(proc)
-		kept := []Binding{}
-		for _, b := range c.Bindings {
-			if b.Process != proc || b.Brand != brand {
-				kept = append(kept, b)
-			}
+		if err := out.BindScoped(proc, brand, game.ID); err != nil {
+			return Config{}, err
 		}
-		c.Bindings = append(kept, Binding{Process: proc, ProfileID: game.ID, Brand: brand})
 	}
-	return e.Update(c)
+	return out, out.Validate()
 }

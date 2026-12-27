@@ -16,10 +16,29 @@ func TestLegacyImportsPreserveSourcesAndBrands(t *testing.T) {
 	vc := "auto_switch=true\ndefault_mode=standard_ms_off\ndefault_poll=1000\ndefault_traj=stable_control\nhit_mode=competitive_ms_on\nhit_poll=4000\nhit_traj=smooth_sensitive\nvalorant.exe\n"
 	os.WriteFile(l, []byte(lc), 0600)
 	os.WriteFile(v, []byte(vc), 0600)
+	base := e.Snapshot()
+	receiver := Device{Brand: "lamzu", ID: "l1"}
+	base.Config.Profiles[0].EditDevice(receiver).Sleep = 999
+	if err := e.Update(base.Config); err != nil {
+		t.Fatal(err)
+	}
+	base = e.Snapshot()
 	if err := e.ImportLegacy("lamzu", l); err != nil {
 		t.Fatal(err)
 	}
-	first, _ := e.Snapshot().Config.Resolve(Device{Brand: "lamzu"}, "cs2.exe")
+	backup, err := LoadConfig(e.path + ".bak")
+	if err != nil || !reflect.DeepEqual(backup, base.Config) {
+		t.Fatalf("legacy backup: %v", err)
+	}
+	draft := Clone(base.Config)
+	draft.DeviceNames["l1"] = "INCA"
+	if err := e.UpdateIfRevision(base, draft); err != nil {
+		t.Fatal(err)
+	}
+	if p, _ := e.Snapshot().Config.Resolve(receiver, ""); p.Sleep != 30 {
+		t.Fatalf("override shadowed imported daily: %+v", p)
+	}
+	first, _ := e.Snapshot().Config.Resolve(receiver, "cs2.exe")
 	if first.Poll != 8000 || !first.MotionSync || first.Sleep != 600 || first.Trajectory != "" {
 		t.Fatal(first)
 	}

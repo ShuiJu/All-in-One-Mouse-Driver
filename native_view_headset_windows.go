@@ -15,7 +15,7 @@ var errMicGainRange = errors.New("麦克风数字增益需在 0–15 dB 之间")
 
 var headsetModes = [...]tuningMode{
 	{hitID: "micENC:off", title: "原声拾音", focus: "直通收音 · 自然声场", description: "关闭环境降噪算法，完整保留人声细节与空间感"},
-	{hitID: "micENC:on", title: "双麦降噪", focus: "Dual-Mic ENC · 通话消噪", description: "双麦波束抑制键盘敲击、风扇与环境底噪"},
+	{hitID: "micENC:on", title: "双麦降噪", focus: "减少通话背景音", description: "降低键盘敲击声、风扇声与环境底噪"},
 }
 
 var headsetGainPresets = [...]int{0, 5, 10, 15}
@@ -38,9 +38,10 @@ var headsetGains = func() [maxMicGain + 1]headsetGainText {
 }()
 
 type uiHeadsetSceneText struct {
-	firmware        string
-	gain            int
-	gainOn, invalid bool
+	firmware, source, observed string
+	overridden                 bool
+	gain                       int
+	gainOn, invalid            bool
 }
 
 type headsetProtocol struct {
@@ -53,7 +54,9 @@ func headsetCapabilities(d *hub.Device) headsetProtocol {
 	if !deviceOnline(d) {
 		return c
 	}
-	if d.MousePID == moondrop.GM01ProPID || strings.HasSuffix(d.Name, "GM01 Pro") || strings.HasSuffix(d.MouseModel, "GM01 Pro") {
+	if d.Firmware == "" {
+		c.encHint, c.gainHint = "功能待确认", "功能待确认"
+	} else if d.MousePID == moondrop.GM01ProPID || strings.HasSuffix(d.Name, "GM01 Pro") || strings.HasSuffix(d.MouseModel, "GM01 Pro") {
 		c.encHint, c.gainHint = "需固件 1.5.3+", "需固件 1.5.8+"
 	}
 	c.online, c.enc, c.gain = true, d.MicENCSupported, d.MicGainSupported
@@ -219,6 +222,22 @@ func (u *nativeUI) previewHeadsetGain(p hub.Parameters, enabled bool) {
 		}
 	}
 	text.gain, text.gainOn = p.MicGain, p.MicGainEnabled
+	if u.building {
+		d := u.tuningDevice()
+		text.overridden = u.profile().Overrides(d)
+		if d.HasObservation() && d.MicGainSupported {
+			actual := "关闭"
+			if d.Applied.MicGainEnabled && d.Applied.MicGain >= 0 && d.Applied.MicGain <= maxMicGain {
+				actual = headsetGains[d.Applied.MicGain].label
+			}
+			text.observed = "硬件读回 " + actual
+		}
+	}
+	text.source = "继承品牌设置"
+	base := u.tuningParameters()
+	if text.overridden || p.MicGain != base.MicGain || p.MicGainEnabled != base.MicGainEnabled {
+		text.source = "设备独立覆盖"
+	}
 }
 
 // A keystroke that does not change the dirty header only updates cached labels
@@ -261,6 +280,8 @@ func (u *nativeUI) viewHeadsetParameters(p hub.Parameters) {
 	} else {
 		u.chip("已关闭", 628, 260, 92, 28, uiMuted, uiSub)
 	}
+	u.label(u.text.headset.source, 280, 299, 200, 28, 13, 500, uiMuted, 0)
+	u.label(u.text.headset.observed, 482, 299, 238, 28, 13, 500, uiMuted, dtRight)
 	const x, y, w, h = 280, 340, 440, 46
 	if u.building && enabled {
 		u.registerDropdown("micGain", x, y, w, h, len(headsetGains), p.MicGain,
@@ -291,8 +312,6 @@ func (u *nativeUI) headsetGainSwitch(on, enabled bool) {
 	const id = "micGain:toggle"
 	u.card(256, 88, 488, 132, 16)
 	u.label("数字增益", 280, 106, 96, 32, 21, uiBold, uiText, 0)
-	_, brandColor := deviceBrandVisual("moondrop")
-	u.label("Digital Gain", 392, 108, 132, 30, 13, 600, brandColor, 0)
 	u.label("启用耳机端芯片级麦克风放大，独立于系统录音音量", 280, 143, 374, 24, 13, 400, uiMuted, 0)
 	if u.building && enabled {
 		u.hit(id, 666, 132, 62, 44, func() {
@@ -349,11 +368,11 @@ func (u *nativeUI) headsetGainRuler(x, y, w, selected int, on, enabled bool) {
 
 func (u *nativeUI) headsetProtocolCard(c headsetProtocol) {
 	u.card(764, 318, 488, 290, 16)
-	u.label("硬件与协议状态", 788, 336, 440, 32, 21, uiBold, uiText, 0)
+	u.label("固件支持情况", 788, 336, 440, 32, 21, uiBold, uiText, 0)
 	u.label("固件版本", 788, 390, 240, 32, 14, 600, uiText, 0)
 	u.chip(u.text.headset.firmware, 1068, 390, 160, 32, uiMuted, uiSub)
 	u.line(788, 436, 1228, 436, 1, uiDivider)
-	u.headsetProtocolRow(452, "双麦 ENC 降噪", c.online, c.enc, "已支持")
+	u.headsetProtocolRow(452, "双麦降噪", c.online, c.enc, "已支持")
 	u.line(788, 502, 1228, 502, 1, uiDivider)
 	u.headsetProtocolRow(518, "芯片数字增益", c.online, c.gain, "已支持 · 0–15 dB")
 }

@@ -20,6 +20,7 @@ func (h *stateRefreshHardware) ReadSettings(d Device) (Parameters, error) {
 
 func TestRepeatedNotificationsKeepDailyAndCompetitiveApplyCache(t *testing.T) {
 	e, hw, foreground, _ := setup(t)
+	activateWindow(e)
 	hw.devices = append(hw.devices, Device{ID: "op1", Brand: "endgame", Name: "OP1w 4K v2", IdentityStatus: IdentityCurrent})
 	for _, process := range []string{"notepad.exe", "cs2.exe"} {
 		*foreground = process
@@ -112,7 +113,7 @@ func (h *stateRefreshHardware) Battery(Device) (*int, *bool) {
 
 func TestStatusRefreshUpdatesObservedStateWithoutReapplying(t *testing.T) {
 	e, base, _, _ := setup(t)
-	e.SetForeground(true)
+	activateWindow(e)
 	e.step(false)
 	hw := &stateRefreshHardware{fakeHardware: base, settings: map[string]Parameters{}, battery: 42}
 	for _, d := range e.Snapshot().Devices {
@@ -172,6 +173,7 @@ func TestStatusRefreshWhilePausedClearsUnconfirmedAppliedState(t *testing.T) {
 	}
 	writes := len(base.writes)
 	hw.readErr = errors.New("read timeout")
+	activateWindow(e)
 	e.RefreshDevices()
 	e.step(false)
 	device := e.Snapshot().Devices[0]

@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"embed"
+	"encoding/binary"
 	"image"
 	"image/draw"
 	"image/png"
@@ -31,10 +32,12 @@ type scaledMouseKey struct {
 
 // Assets and the small size cache are owned by the UI thread.
 var scaledMouseCache map[scaledMouseKey]*rgbaBitmap
+var scaledMouseFIFO []scaledMouseKey
 
 var (
-	mouseBitmaps = map[string]*rgbaBitmap{}
-	logoIcon     uintptr
+	mouseBitmaps             = map[string]*rgbaBitmap{}
+	logoIcon                 uintptr
+	createIconFromResourceEx = user32.NewProc("CreateIconFromResourceEx")
 )
 
 func loadPNGAsset(name string) (*rgbaBitmap, error) {
@@ -96,19 +99,23 @@ func scaledMouseAsset(key string, maxW, maxH int) *rgbaBitmap {
 	if px == nil {
 		return nil
 	}
-	if len(scaledMouseCache) >= 8 {
-		releaseScaledMouseCache()
-	}
 	if scaledMouseCache == nil {
 		scaledMouseCache = make(map[scaledMouseKey]*rgbaBitmap)
 	}
+	if len(scaledMouseCache) >= 8 {
+		old := scaledMouseFIFO[0]
+		scaledMouseFIFO = scaledMouseFIFO[1:]
+		delete(scaledMouseCache, old)
+	}
 	b := &rgbaBitmap{w: w, h: h, bgra: px}
 	scaledMouseCache[k] = b
+	scaledMouseFIFO = append(scaledMouseFIFO, k)
 	return b
 }
 
 func releaseScaledMouseCache() {
 	scaledMouseCache = nil
+	scaledMouseFIFO = nil
 }
 
 // scalePremulBGRA resamples premultiplied channels together. Downsampling
@@ -226,6 +233,16 @@ func loadAppIcon() {
 	if err != nil {
 		return
 	}
+	if image := firstIconImage(raw); image != nil {
+		logoIcon, _, _ = createIconFromResourceEx.Call(
+			uintptr(unsafe.Pointer(&image[0])), uintptr(len(image)), 1, 0x00030000, 0, 0, 0x00000040,
+		)
+		if logoIcon != 0 {
+			return
+		}
+	}
+	// Keep the file fallback for older Windows builds or icon encodings that
+	// CreateIconFromResourceEx cannot decode.
 	dir := os.TempDir()
 	path := filepath.Join(dir, "MouseHub-app.ico")
 	if old, err := os.ReadFile(path); err != nil || !bytes.Equal(old, raw) {
@@ -233,6 +250,35 @@ func loadAppIcon() {
 	}
 	h, _, _ := user32.NewProc("LoadImageW").Call(0, uintptr(unsafe.Pointer(utf(path))), 1, 0, 0, 0x00000010)
 	logoIcon = h
+}
+
+func firstIconImage(raw []byte) []byte {
+	if len(raw) < 22 || binary.LittleEndian.Uint16(raw[0:2]) != 0 || binary.LittleEndian.Uint16(raw[2:4]) != 1 {
+		return nil
+	}
+	count := int(binary.LittleEndian.Uint16(raw[4:6]))
+	if count <= 0 || len(raw) < 6+count*16 {
+		return nil
+	}
+	best, bestArea := []byte(nil), -1
+	for i := 0; i < count; i++ {
+		entry := raw[6+i*16 : 22+i*16]
+		size := int(binary.LittleEndian.Uint32(entry[8:12]))
+		offset := int(binary.LittleEndian.Uint32(entry[12:16]))
+		width, height := int(entry[0]), int(entry[1])
+		if width == 0 {
+			width = 256
+		}
+		if height == 0 {
+			height = 256
+		}
+		area := width * height
+		if size <= 0 || offset < 0 || offset > len(raw)-size || area <= bestArea {
+			continue
+		}
+		best, bestArea = raw[offset:offset+size], area
+	}
+	return best
 }
 
 func releaseMouseImages() {
