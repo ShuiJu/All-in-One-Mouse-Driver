@@ -5,6 +5,7 @@ import (
 	"os"
 	"strings"
 
+	"mousehub/internal/lamzu"
 	"mousehub/internal/platform"
 	"mousehub/internal/rapoo"
 )
@@ -119,6 +120,9 @@ func (s State) Diagnostics(id, version string, c Counters) Diagnostics {
 		}
 		if d.HasObservation() && d.Applied.Poll > 0 {
 			caps = append(caps, "回报率")
+		}
+		if d.Brand == "lamzu" && lamzu.SupportsLOD(d.MousePID) && d.HasObservation() && d.Applied.LOD != 0 {
+			caps = append(caps, "抬升高度")
 		}
 		if d.Brand == "rapoo" && d.HasObservation() {
 			if rapoo.SupportsRT(d.MousePID) && d.Applied.RapooRT.Set {

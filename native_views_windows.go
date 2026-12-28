@@ -41,6 +41,7 @@ type uiSceneText struct {
 	headset                                   uiHeadsetSceneText
 	rapoo                                     uiRapooSceneText
 	lodTrigger                                string
+	lamzuLODStatus                            string
 	programCount                              string
 	programMatches                            int
 	profilePages, programPages, activityPages string
@@ -126,6 +127,26 @@ func (u *nativeUI) layout() {
 		}
 		u.menuID = ""
 	}
+	if !u.reuseLayout() {
+		u.buildScene()
+	}
+	if u.menuID != "" && u.activeDropdown() == nil {
+		u.menuID = ""
+	}
+	u.buildPopup()
+	u.syncEdits()
+	if u.pointerInside {
+		u.moveHover(u.pointer)
+	}
+	if u.dragging {
+		u.dropProcess, u.dropBrand = u.dropAt(u.pointer)
+	}
+	u.updateWindowTitle(u.state)
+	u.sceneDirty = true
+	u.repaint()
+}
+
+func (u *nativeUI) buildScene() {
 	u.text = uiSceneText{}
 	u.text.activeProfile = u.activeProfileName()
 	if d := u.selectedDevice(); d != nil && (isDeviceView(u.view) || u.view == "home") {
@@ -141,20 +162,6 @@ func (u *nativeUI) layout() {
 	u.building = true
 	u.scene()
 	u.building = false
-	if u.menuID != "" && u.activeDropdown() == nil {
-		u.menuID = ""
-	}
-	u.buildPopup()
-	u.syncEdits()
-	if u.pointerInside {
-		u.moveHover(u.pointer)
-	}
-	if u.dragging {
-		u.dropProcess, u.dropBrand = u.dropAt(u.pointer)
-	}
-	u.updateWindowTitle(u.state)
-	u.sceneDirty = true
-	u.repaint()
 }
 
 func (u *nativeUI) paint(hwnd uintptr) {

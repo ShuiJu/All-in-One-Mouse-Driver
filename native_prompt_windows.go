@@ -66,7 +66,7 @@ func (u *nativeUI) paintPrompt() {
 }
 
 func opticalValues(o rapoo.OpticalSettings) (scan, delay string) {
-	scan, delay = "不更改", "沿用鼠标设置"
+	scan, delay = "沿用鼠标设置", "沿用鼠标设置"
 	if o.KeyScanHz != 0 {
 		scan = fmt.Sprintf("%d Hz", o.KeyScanHz)
 	}

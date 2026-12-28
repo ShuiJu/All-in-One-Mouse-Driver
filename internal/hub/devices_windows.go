@@ -388,33 +388,44 @@ func validateHardwareRequest(d Device, p Parameters) error {
 	return nil
 }
 
-func (WindowsHardware) Apply(d Device, p Parameters) error {
+func (WindowsHardware) applyLamzu(d Device, p Parameters) (Parameters, error) {
 	if err := validateHardwareRequest(d, p); err != nil {
+		return Parameters{}, err
+	}
+	if p.LOD != 0 && !lamzu.SupportsLOD(d.MousePID) {
+		return Parameters{}, platform.HIDUnsupported.Errorf("unsupported LAMZU LOD target")
+	}
+	m := lamzu.PerfOffice
+	if p.Mode == "speed" {
+		m = lamzu.PerfSpeed
+	}
+	if p.Mode == "20000fps" {
+		m = lamzu.Perf20000FPS
+	}
+	var trajectory *lamzu.TrajectoryMode
+	if p.Trajectory != "" {
+		if !d.TrajectorySupported {
+			return Parameters{}, lamzu.ErrTrajectoryUnsupported
+		}
+		mode := lamzu.TrajStable
+		if p.Trajectory == "smooth" {
+			mode = lamzu.TrajSmooth
+		}
+		trajectory = &mode
+	}
+	if err := lamzu.ApplyLamzuSetting(d.path, m, lamzu.PollingRate(p.Poll), p.MotionSync, p.Sleep, trajectory, p.LOD); err != nil {
+		return Parameters{}, err
+	}
+	return verifyApplied(d, p)
+}
+
+func (hw WindowsHardware) Apply(d Device, p Parameters) error {
+	if d.Brand == "lamzu" {
+		_, err := hw.applyLamzu(d, p)
 		return err
 	}
-	if d.Brand == "lamzu" {
-		m := lamzu.PerfOffice
-		if p.Mode == "speed" {
-			m = lamzu.PerfSpeed
-		}
-		if p.Mode == "20000fps" {
-			m = lamzu.Perf20000FPS
-		}
-		var trajectory *lamzu.TrajectoryMode
-		if p.Trajectory != "" {
-			if !d.TrajectorySupported {
-				return lamzu.ErrTrajectoryUnsupported
-			}
-			mode := lamzu.TrajStable
-			if p.Trajectory == "smooth" {
-				mode = lamzu.TrajSmooth
-			}
-			trajectory = &mode
-		}
-		if err := lamzu.ApplyLamzuSetting(d.path, m, lamzu.PollingRate(p.Poll), p.MotionSync, p.Sleep, trajectory); err != nil {
-			return err
-		}
-		return verifyApplied(d, p)
+	if err := validateHardwareRequest(d, p); err != nil {
+		return err
 	}
 	if d.Brand == "endgame" {
 		return endgame.ApplySettings(d.hid.e, endgameSettings(p))
@@ -440,7 +451,8 @@ func (WindowsHardware) Apply(d Device, p Parameters) error {
 	if err != nil {
 		return err
 	}
-	return verifyApplied(d, p)
+	_, err = verifyApplied(d, p)
+	return err
 }
 func (WindowsHardware) ApplyRapoo(d Device, prev *rapoo.Baseline, next Parameters) (byte, error) {
 	if err := validateHardwareRequest(d, next); err != nil {

@@ -8,7 +8,7 @@ func TestSameParametersUsesOnlyBrandFields(t *testing.T) {
 		want  Parameters
 		other Parameters
 	}{
-		{"lamzu", Parameters{Mode: "office", Poll: 1000, Sleep: 30, Trajectory: "stable"}, Parameters{Mode: "office", Poll: 1000, Sleep: 30, Trajectory: "stable", LOD: 20, PowerSaving: 1, DeepSleep: 2}},
+		{"lamzu", Parameters{Mode: "office", Poll: 1000, Sleep: 30, Trajectory: "stable", LOD: 20}, Parameters{Mode: "office", Poll: 1000, Sleep: 30, Trajectory: "stable", LOD: 20, PowerSaving: 1, DeepSleep: 2}},
 		{"vaxee", Parameters{Mode: "standard", Poll: 1000, Trajectory: "stable"}, Parameters{Mode: "standard", Poll: 1000, Trajectory: "stable", Sleep: 30, LOD: 20, PowerSaving: 1, DeepSleep: 2}},
 		{"endgame", Parameters{Mode: "standard", Poll: 1000, LOD: 10, PowerSaving: 1, DeepSleep: 2}, Parameters{Mode: "standard", Poll: 1000, LOD: 10, PowerSaving: 1, DeepSleep: 2, Sleep: 30, Trajectory: "stable"}},
 	} {
@@ -21,7 +21,7 @@ func TestSameParametersUsesOnlyBrandFields(t *testing.T) {
 				changes = append(changes, func(p *Parameters) { p.Trajectory = "smooth" })
 			}
 			if tc.brand == "lamzu" {
-				changes = append(changes, func(p *Parameters) { p.Sleep++ })
+				changes = append(changes, func(p *Parameters) { p.Sleep++ }, func(p *Parameters) { p.LOD = 7 })
 			}
 			if tc.brand == "endgame" {
 				changes = append(changes, func(p *Parameters) { p.LOD++ }, func(p *Parameters) { p.PowerSaving++ }, func(p *Parameters) { p.DeepSleep++ })
@@ -37,17 +37,17 @@ func TestSameParametersUsesOnlyBrandFields(t *testing.T) {
 	}
 }
 
-func TestLamzuReconnectWithUnspecifiedTrajectorySkipsWrite(t *testing.T) {
+func TestLamzuReconnectWithUnspecifiedTrajectoryAndLODSkipsWrite(t *testing.T) {
 	e, base, _, _ := setup(t)
 	base.devices = base.devices[:1]
 	e.step(false)
 	actual := *e.Snapshot().Devices[0].Applied
-	actual.Trajectory = "stable"
+	actual.Trajectory, actual.LOD = "stable", 7
 	e.hw = &stateRefreshHardware{fakeHardware: base, settings: map[string]Parameters{"l1": actual}}
 	e.DeviceRemoved(base.devices[0].path, "")
 	e.step(false)
 	if len(base.writes) != 1 || *e.Snapshot().Devices[0].Applied != actual {
-		t.Fatal("reconnect rewrote an unspecified trajectory or discarded its observed value")
+		t.Fatal("reconnect rewrote unspecified settings or discarded observed values")
 	}
 }
 

@@ -11,6 +11,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"mousehub/internal/lamzu"
 	"mousehub/internal/moondrop"
 	"mousehub/internal/rapoo"
 )
@@ -347,6 +348,11 @@ func validateParams(brand string, p Parameters) error {
 		if p.Trajectory != "" && p.Trajectory != "smooth" && p.Trajectory != "stable" {
 			return fmt.Errorf("LAMZU 追踪轨迹无效")
 		}
+		if p.LOD != 0 {
+			if _, err := lamzu.EncodeLOD(p.LOD); err != nil {
+				return fmt.Errorf("LAMZU 抬升高度须为 0.7、1.0 或 2.0 mm")
+			}
+		}
 	} else if brand == "vaxee" {
 		if p.Poll != 1000 && p.Poll != 2000 && p.Poll != 4000 {
 			return fmt.Errorf("%s 不支持 %d Hz", brand, p.Poll)
@@ -413,7 +419,7 @@ func sameParameters(brand string, a, b Parameters) bool {
 	}
 	switch brand {
 	case "lamzu":
-		return a.Sleep == b.Sleep && a.Trajectory == b.Trajectory
+		return a.Sleep == b.Sleep && a.Trajectory == b.Trajectory && a.LOD == b.LOD
 	case "vaxee":
 		return a.Trajectory == b.Trajectory
 	case "endgame":
@@ -425,8 +431,13 @@ func sameParameters(brand string, a, b Parameters) bool {
 
 // Unspecified settings leave the corresponding firmware values alone.
 func matchesParameters(brand string, actual, want Parameters) bool {
-	if brand == "lamzu" && want.Trajectory == "" {
-		actual.Trajectory = ""
+	if brand == "lamzu" {
+		if want.Trajectory == "" {
+			actual.Trajectory = ""
+		}
+		if want.LOD == 0 {
+			actual.LOD = 0
+		}
 	}
 	if brand == "rapoo" {
 		if want.Poll == 0 {

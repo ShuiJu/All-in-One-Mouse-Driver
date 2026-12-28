@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"mousehub/internal/hub"
+	"mousehub/internal/lamzu"
 )
 
 func (u *nativeUI) tuningParameters() hub.Parameters {
@@ -218,6 +219,9 @@ func (u *nativeUI) tuningChoiceSurface(id string, x, y, w, h int, selected, enab
 
 func (u *nativeUI) tuningSummary(p hub.Parameters) {
 	if u.building {
+		if u.brand == "lamzu" {
+			p.LOD = u.lamzuLOD(p.LOD)
+		}
 		items := tuningSummaryText(u.brand, p)
 		if d := u.selectedDevice(); d != nil && u.config.OpticalModEnabled(*d) {
 			opt := hub.EffectiveOptical(p.RapooOptical)
@@ -246,13 +250,15 @@ func tuningSummaryText(brand string, p hub.Parameters) []string {
 				break
 			}
 		}
-		sync := "移动同步 关"
-		if !p.MotionSyncSet {
-			sync = "移动同步 不更改"
-		} else if p.MotionSync {
-			sync = "移动同步 开"
+		items := []string{modeName, hz}
+		if p.MotionSyncSet {
+			sync := "移动同步 关"
+			if p.MotionSync {
+				sync = "移动同步 开"
+			}
+			items = append(items, sync)
 		}
-		return []string{modeName, hz, sync, "休眠 " + rapooSleepShortText(p.Sleep)}
+		return append(items, "休眠 "+rapooSleepShortText(p.Sleep))
 	}
 	modeName := "未指定"
 	for _, option := range tuningModes(brand) {
@@ -261,19 +267,21 @@ func tuningSummaryText(brand string, p hub.Parameters) []string {
 			break
 		}
 	}
-	trajectory := "轨迹 不更改"
-	switch p.Trajectory {
-	case "smooth":
-		trajectory = "轨迹 顺滑"
-	case "stable":
-		trajectory = "轨迹 稳定"
-	}
 	sync := "移动同步 关"
 	if p.MotionSync {
 		sync = "移动同步 开"
 	}
-	text := []string{modeName, fmt.Sprintf("%d Hz", p.Poll), sync, trajectory}
+	text := []string{modeName, fmt.Sprintf("%d Hz", p.Poll), sync}
+	switch p.Trajectory {
+	case "smooth":
+		text = append(text, "轨迹 顺滑")
+	case "stable":
+		text = append(text, "轨迹 稳定")
+	}
 	if brand == "lamzu" {
+		if p.LOD != 0 {
+			text = append(text, "抬升高度 "+lodLabels[p.LOD].label)
+		}
 		if p.Sleep == 0 {
 			text = append(text, "休眠 关闭")
 		} else {
@@ -348,7 +356,7 @@ func (u *nativeUI) liftOffCard(values []int, lod int) {
 	u.tuningCard("抬升高度", 256, 240, 488, 368)
 	index := slices.Index(values, lod)
 	if u.building {
-		u.text.lodTrigger = "不更改"
+		u.text.lodTrigger = "沿用鼠标设置"
 		if index >= 0 {
 			u.text.lodTrigger = lodLabels[lod].label
 		}
@@ -446,22 +454,56 @@ func (u *nativeUI) tuningLODRuler(x, y, w int, values []int, selected int) {
 	}
 }
 
+func (u *nativeUI) lamzuLODAvailable() bool {
+	d := u.selectedDevice()
+	return deviceOnline(d) && d.Brand == "lamzu" && d.IdentityStatus == hub.IdentityCurrent &&
+		lamzu.SupportsLOD(d.MousePID) && !u.state.Conflicts[d.Brand]
+}
+
+func (u *nativeUI) lamzuLOD(configured int) int {
+	if configured != 0 {
+		return configured
+	}
+	if u.lamzuLODAvailable() {
+		if actual := u.selectedDevice().Applied; actual != nil {
+			return actual.LOD
+		}
+	}
+	return 0
+}
+
 func (u *nativeUI) viewLamzuParameters(p hub.Parameters) {
 	supported := u.incaTrajectorySupported()
-	u.tuningCard("追踪轨迹", 256, 240, 488, 368)
-	if status, fg, bg := lamzuTrajectoryStatus(u.selectedDevice(), supported); status != "" {
+	u.tuningCard("追踪轨迹", 256, 240, 488, 174)
+	if status, fg, bg := lamzuTrajectoryStatus(u.selectedDevice(), supported); status != "" && !u.state.Conflicts["lamzu"] {
 		u.chip(status, 590, 260, 130, 28, fg, bg)
 	}
 	for i, option := range lamzuTrajectories {
-		const y, w, h = 320, 214, 136
+		const y, w, h = 308, 214, 82
 		x := 280 + i*226
 		enabled := supported && !u.busy
 		u.registerTrajectory(option.hitID, option.id, x, y, w, h, enabled)
 		u.tuningLargeChoice(option, x, y, w, h, p.Trajectory == option.id, enabled)
 	}
-	const keepID = "trajectory:keep"
-	u.registerTrajectory(keepID, "", 280, 494, 440, 56, !u.busy)
-	u.button(keepID, "不更改轨迹", "", 280, 494, 440, 56, tuningStyle(p.Trajectory == ""), !u.busy)
+	u.tuningCard("抬升高度", 256, 434, 488, 174)
+	if u.building {
+		if actual := u.lamzuLOD(0); actual != 0 {
+			u.text.lamzuLODStatus = "当前：" + lodLabels[actual].label
+		}
+	}
+	if u.text.lamzuLODStatus != "" {
+		u.chip(u.text.lamzuLODStatus, 590, 454, 130, 28, uiGreen, uiGreenBG)
+	}
+	selected := u.lamzuLOD(p.LOD)
+	enabled := !u.busy && u.lamzuLODAvailable()
+	for i, lod := range [...]int{7, 10, 20} {
+		const y, w, h = 502, 138, 82
+		x, label := 280+i*151, lodLabels[lod]
+		if u.building && enabled {
+			u.hit(label.id, x, y, w, h, func() { u.setLOD(lod) })
+		}
+		u.button(label.id, label.label, "", x, y, w, h, tuningStyle(selected == lod), enabled)
+	}
 
 	u.tuningCard("休眠时间", 764, 88, 488, 520)
 	u.label("快捷时长", 788, 228, 440, 28, 14, 600, uiText, 0)
@@ -500,7 +542,7 @@ func (u *nativeUI) viewVaxeeParameters(p hub.Parameters) {
 func (u *nativeUI) registerTrajectory(id, value string, x, y, w, h int, enabled bool) {
 	if u.building && enabled {
 		u.hit(id, x, y, w, h, func() {
-			if value == "" || u.brand != "lamzu" || u.incaTrajectorySupported() {
+			if u.brand != "lamzu" || u.incaTrajectorySupported() {
 				u.change(func() { u.parameters().Trajectory = value })
 			}
 		})

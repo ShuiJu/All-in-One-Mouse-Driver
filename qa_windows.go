@@ -64,7 +64,11 @@ func (h readOnlyHardware) ReadSettings(d hub.Device) (hub.Parameters, error) {
 		p, _, err := h.ReadRapooProfileDefaults(d)
 		return p, err
 	}
-	return hub.DefaultConfig().Current().ForDevice(d), nil
+	p := hub.DefaultConfig().Current().ForDevice(d)
+	if d.Brand == "lamzu" {
+		p.LOD, p.Trajectory = 7, "stable"
+	}
+	return p, nil
 }
 
 func (readOnlyHardware) ReadRapooProfileDefaults(d hub.Device) (hub.Parameters, rapoo.ModeBank, error) {

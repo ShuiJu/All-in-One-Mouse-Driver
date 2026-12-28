@@ -1,9 +1,11 @@
 package main
 
 import (
-	"mousehub/internal/hub"
 	"slices"
+	"strings"
 	"testing"
+
+	"mousehub/internal/hub"
 )
 
 func clickTuningControl(t *testing.T, u *nativeUI, id string) {
@@ -59,20 +61,29 @@ func TestVaxeeAdvancedControlsRemainIndependentlyActionable(t *testing.T) {
 func TestLamzuTrajectorySeparatesDraftFromDeviceReadback(t *testing.T) {
 	u := uiFixture("parameters", "lamzu")
 	d := &u.state.Devices[0]
-	d.Applied = &hub.Parameters{Trajectory: "stable"}
+	d.Applied = &hub.Parameters{Trajectory: "stable", LOD: 7}
 	u.layout()
+	for _, h := range u.hits {
+		if strings.HasPrefix(h.id, "trajectory:") && h.id != "trajectory:smooth" && h.id != "trajectory:stable" {
+			t.Fatalf("unexpected trajectory action %q", h.id)
+		}
+	}
+	for _, chip := range u.text.tuningSummary {
+		if strings.Contains(chip, "轨迹") {
+			t.Fatalf("unset trajectory shown in preview: %q", chip)
+		}
+	}
+	if u.lamzuLOD(u.tuningParameters().LOD) != 7 || !slices.Contains(u.text.tuningSummary, "抬升高度 0.7 mm") || u.dirty {
+		t.Fatalf("missing legacy readback: %v", u.text.tuningSummary)
+	}
 	clickTuningControl(t, u, "trajectory:smooth")
-	if !slices.Contains(u.text.tuningSummary, "轨迹 顺滑") {
+	if u.tuningParameters().LOD != 0 || !slices.Contains(u.text.tuningSummary, "轨迹 顺滑") {
 		t.Fatalf("summary did not reflect the foreground edit: %v", u.text.tuningSummary)
 	}
 	if got, _, _ := lamzuTrajectoryStatus(d, u.incaTrajectorySupported()); got != "当前：稳定" {
 		t.Fatalf("draft replaced device readback: %q", got)
 	}
-	clickTuningControl(t, u, "trajectory:keep")
-	if p := u.tuningParameters(); p.Trajectory != "" || !slices.Contains(u.text.tuningSummary, "轨迹 不更改") {
-		t.Fatalf("could not restore the device's existing setting: %+v, %v", p, u.text.tuningSummary)
-	}
-
+	clickTuningControl(t, u, "header:reset")
 	d.TrajectorySupported = false
 	u.layout()
 	for _, h := range u.hits {
@@ -82,6 +93,14 @@ func TestLamzuTrajectorySeparatesDraftFromDeviceReadback(t *testing.T) {
 	}
 	if got, _, _ := lamzuTrajectoryStatus(d, u.incaTrajectorySupported()); got != "需定制固件" {
 		t.Fatalf("unsupported trajectory status = %q", got)
+	}
+	for _, lod := range []int{7, 10, 20} {
+		clickTuningControl(t, u, lodLabels[lod].id)
+		if p := u.tuningParameters(); p.LOD != lod || p.Trajectory != "" || !u.dirty ||
+			!slices.Contains(u.text.tuningSummary, "抬升高度 "+lodLabels[lod].label) ||
+			u.text.lamzuLODStatus != "当前：0.7 mm" || u.state.Config.Current().ForDevice(*d).LOD != 0 {
+			t.Fatalf("LOD %d changed the wrong state: %+v, %v", lod, p, u.text.tuningSummary)
+		}
 	}
 	d.IdentityStatus = hub.IdentityCached
 	if got, _, _ := lamzuTrajectoryStatus(d, u.incaTrajectorySupported()); got != "离线" {
@@ -100,6 +119,44 @@ func TestLamzuSleepShortcutSummarySurvivesNavigation(t *testing.T) {
 	u.navigate("performance")
 	if u.view != "performance" || !slices.Equal(before, u.text.tuningSummary) {
 		t.Fatalf("performance and advanced summaries disagree: %v vs %v", before, u.text.tuningSummary)
+	}
+}
+
+func TestLamzuLayoutTracksReadbackAndAvailability(t *testing.T) {
+	u := uiFixture("parameters", "lamzu")
+	d := &u.state.Devices[0]
+	d.Applied = &hub.Parameters{LOD: 7}
+	u.state.Conflicts = map[string]bool{"lamzu": false}
+	u.layout()
+	d.Applied.LOD = 20
+	u.layout()
+	if u.text.lamzuLODStatus != "当前：2.0 mm" || !slices.Contains(u.text.tuningSummary, "抬升高度 2.0 mm") {
+		t.Fatalf("stale readback: %s, %v", u.text.lamzuLODStatus, u.text.tuningSummary)
+	}
+	checkUnavailable := func() {
+		t.Helper()
+		u.layout()
+		if u.text.lamzuLODStatus != "" || slices.Contains(u.text.tuningSummary, "抬升高度 2.0 mm") {
+			t.Fatal("unavailable readback still shown as current")
+		}
+		for _, h := range u.hits {
+			if strings.HasPrefix(h.id, "lod:") {
+				t.Fatalf("stale action %s", h.id)
+			}
+		}
+	}
+	u.state.Conflicts["lamzu"] = true
+	checkUnavailable()
+	u.state.Conflicts["lamzu"] = false
+	d.IdentityStatus = hub.IdentityCached
+	checkUnavailable()
+	d.IdentityStatus, d.MousePID = hub.IdentityCurrent, 0x0010
+	checkUnavailable()
+	d.MousePID, d.TrajectorySupported = 7, false
+	u.layout()
+	clickTuningControl(t, u, "lod:tick:10")
+	if u.tuningParameters().LOD != 10 || u.text.lamzuLODStatus != "当前：2.0 mm" {
+		t.Fatal("stock PARO could not edit LOD independently of its observed value")
 	}
 }
 

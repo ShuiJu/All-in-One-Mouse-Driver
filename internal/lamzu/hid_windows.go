@@ -113,26 +113,6 @@ func openHIDPath(path string) (syscall.Handle, error) {
 	return 0, platform.HIDTransport.Errorf("CreateFileW failed: %s: %w", path, err)
 }
 
-func openHIDPathForQuery(path string) (syscall.Handle, error) {
-	p16, err := syscall.UTF16PtrFromString(path)
-	if err != nil {
-		return 0, err
-	}
-	h, _, err := procCreateFileW_HID.Call(
-		uintptr(unsafe.Pointer(p16)),
-		0,
-		uintptr(FILE_SHARE_READ|FILE_SHARE_WRITE),
-		0,
-		uintptr(OPEN_EXISTING),
-		0,
-		0,
-	)
-	if h != 0 && h != uintptr(syscall.InvalidHandle) {
-		return syscall.Handle(h), nil
-	}
-	return 0, platform.HIDTransport.Errorf("CreateFileW(query) failed: %s: %w", path, err)
-}
-
 func closeHandle(h syscall.Handle) {
 	procCloseHandle_HID.Call(uintptr(h))
 }
@@ -156,46 +136,20 @@ func queryCaps(h syscall.Handle) (HIDP_CAPS, error) {
 	return caps, nil
 }
 
-func queryDeviceInfo(path string) (LamzuDeviceInfo, bool) {
-	h, err := openHIDPathForQuery(path)
-	if err != nil {
-		return LamzuDeviceInfo{}, false
-	}
-	defer closeHandle(h)
-
+// Validate the same handle that will carry the preflight and settings.
+func controlReportLength(h syscall.Handle, path string) (int, error) {
 	var attr HIDD_ATTRIBUTES
 	attr.Size = uint32(unsafe.Sizeof(attr))
-	r1, _, _ := procHidDGetAttributes_HID.Call(uintptr(h), uintptr(unsafe.Pointer(&attr)))
+	r1, _, err := procHidDGetAttributes_HID.Call(uintptr(h), uintptr(unsafe.Pointer(&attr)))
 	if !platform.HIDBoolean(r1) {
-		return LamzuDeviceInfo{}, false
+		return 0, platform.HIDTransport.Errorf("HidD_GetAttributes failed: %w", err)
 	}
-
-	caps, _ := queryCaps(h)
-
-	return LamzuDeviceInfo{
-		Path: path, VID: attr.VendorID, PID: attr.ProductID,
-		FeatureLen: caps.FeatureReportByteLength,
-	}, true
-}
-
-func sendFeatureReport(path string, report []byte) error {
-	h, err := openHIDPath(path)
+	caps, err := queryCaps(h)
 	if err != nil {
-		return err
+		return 0, platform.HIDTransport.Errorf("query LAMZU capabilities: %w", err)
 	}
-	defer closeHandle(h)
-	return platform.HIDFeatures(h).Set(report)
-}
-
-func getFeature(path string, id byte, buf []byte) error {
-	h, err := openHIDPath(path)
-	if err != nil {
-		return err
-	}
-	defer closeHandle(h)
-	clear(buf)
-	buf[0] = id
-	return platform.HIDFeatures(h).Get(buf)
+	dev := LamzuDeviceInfo{Path: path, VID: attr.VendorID, PID: attr.ProductID, FeatureLen: caps.FeatureReportByteLength}
+	return dev.reportLength()
 }
 
 func EnumerateLamzuDevices() ([]LamzuDeviceInfo, error) {
@@ -265,14 +219,6 @@ func IsControlDevice(dev LamzuDeviceInfo) bool {
 	return false
 }
 
-func selectedControlDevice(path string) (LamzuDeviceInfo, error) {
-	dev, ok := queryDeviceInfo(path)
-	if !ok || !IsControlDevice(dev) {
-		return LamzuDeviceInfo{}, fmt.Errorf("selected LAMZU control interface is unavailable")
-	}
-	return dev, nil
-}
-
 // INCA has a fixed 64-byte payload, with an optional leading ReportID 0.
 // Do not pad a short descriptor on send but pass it unchanged on read.
 func (dev LamzuDeviceInfo) reportLength() (int, error) {
@@ -336,103 +282,110 @@ func incaPerfCommands(perf PerfMode) ([4]incaPerfCommand, int, error) {
 	}
 }
 
-func applyIncaPerfMode(path string, req []byte, perf PerfMode) error {
+// A nil trajectory and zero LOD leave the corresponding firmware settings
+// untouched. The hub verifies the full profile, including LOD, after applying.
+func ApplyLamzuSetting(path string, perf PerfMode, poll PollingRate, motionSync bool, sleepSec int, trajectory *TrajectoryMode, lod int) error {
+	h, err := openHIDPath(path)
+	if err != nil {
+		return err
+	}
+	defer closeHandle(h)
+	length, err := controlReportLength(h, path)
+	if err != nil {
+		return err
+	}
+	return applyLamzuSetting(platform.HIDFeatures(h), make([]byte, length), time.Sleep, perf, poll, motionSync, sleepSec, trajectory, lod)
+}
+
+func applyLamzuSetting(io platform.FeatureIO, req []byte, pause func(time.Duration), perf PerfMode, poll PollingRate, motionSync bool, sleepSec int, trajectory *TrajectoryMode, lod int) error {
 	commands, count, err := incaPerfCommands(perf)
 	if err != nil {
 		return err
 	}
-	for i := range count {
-		command := commands[i]
-		incaCommand(req, command.cmd, command.val)
-		dump12("[SEND perf]", req)
-		if err := sendFeatureReport(path, req); err != nil {
-			return fmt.Errorf("perf command 0x%02x/0x%02x failed: %w", command.cmd, command.val, err)
-		}
-		time.Sleep(lamzuCommandInterval)
-	}
-	return nil
-}
-
-// A nil trajectory preserves the policy currently selected by the firmware.
-func ApplyLamzuSetting(path string, perf PerfMode, poll PollingRate, motionSync bool, sleepSec int, trajectory *TrajectoryMode) error {
-	// Respect the selected control path; never redirect a write to another mouse.
-	dev, err := selectedControlDevice(path)
+	yy, err := pollingToYY(poll)
 	if err != nil {
 		return err
 	}
-	if _, _, err := incaPerfCommands(perf); err != nil {
-		return err
+	if sleepSec < 0 || sleepSec > 65535 || (len(req) != 64 && len(req) != 65) {
+		return platform.HIDInvalid.Errorf("invalid LAMZU sleep duration or feature length")
 	}
-	if sleepSec < 0 || sleepSec > 65535 {
-		return fmt.Errorf("sleep must be between 0 and 65535 seconds")
+	var rawLOD byte
+	if lod != 0 {
+		rawLOD, err = EncodeLOD(lod)
+		if err != nil {
+			return err
+		}
 	}
 	if trajectory != nil {
 		if err := validateTrajectory(*trajectory); err != nil {
 			return err
 		}
-		if _, err := ReadTrajectory(dev); err != nil {
+		if _, err := querySetting(io, 0x9e, req, pause); err != nil {
 			return err
 		}
 	}
-
-	flen, err := dev.reportLength()
-	if err != nil {
-		return err
+	// Prove that this receiver returns the profile-group LOD page before
+	// changing any setting. Skip a redundant persistent write.
+	if lod != 0 {
+		reply, err := querySetting(io, 0x88, req, pause)
+		if err != nil {
+			return err
+		}
+		if reply[7] == rawLOD {
+			rawLOD = 0
+		}
 	}
-	req, resp := make([]byte, flen), make([]byte, flen)
 
-	// 1) polling
-	yy, err := pollingToYY(poll) // 1000->0x01,2000->0x20... [1](blob:https://m365.cloud.microsoft/cc5afcbc-93a5-4d76-9405-c2ed4901931e)
-	if err != nil {
-		return err
+	send := func() error {
+		dump12("[SEND]", req)
+		if err := io.Set(req); err != nil {
+			return fmt.Errorf("LAMZU command %02x: %w", req[len(req)-64+5], err)
+		}
+		pause(lamzuCommandInterval)
+		return nil
+	}
+	drain := func() {
+		clear(req)
+		if io.Get(req) == nil {
+			dump12("[READ]", req)
+		}
 	}
 	incaCommand(req, 0x00, yy)
-	dump12("[SEND poll ]", req)
-	if err := sendFeatureReport(path, req); err != nil {
-		return fmt.Errorf("poll set failed: %w", err)
-	}
-	time.Sleep(lamzuCommandInterval)
-	if getFeature(path, 0x00, resp) == nil {
-		dump12("[READ poll ]", resp)
-	}
-
-	// 2) motion sync
-	msVal := byte(0x00)
-	if motionSync {
-		msVal = 0x01
-	}
-	incaCommand(req, 0x09, msVal) // CMD=0x09 [1](blob:https://m365.cloud.microsoft/cc5afcbc-93a5-4d76-9405-c2ed4901931e)
-	dump12("[SEND ms   ]", req)
-	if err := sendFeatureReport(path, req); err != nil {
-		return fmt.Errorf("motion sync set failed: %w", err)
-	}
-	time.Sleep(lamzuCommandInterval)
-	if getFeature(path, 0x00, resp) == nil {
-		dump12("[READ ms   ]", resp)
-	}
-
-	// 3) perf mode: reset 0x0B/0x13 first, then apply the final state.
-	if err := applyIncaPerfMode(path, req, perf); err != nil {
+	if err := send(); err != nil {
 		return err
 	}
-	time.Sleep(lamzuCommandInterval)
-	if getFeature(path, 0x00, resp) == nil {
-		dump12("[READ perf ]", resp)
+	drain()
+	var sync byte
+	if motionSync {
+		sync = 1
 	}
-
-	// 4) sleep cmd=0x07 hi lo (big-endian) [2](https://maynoothuniversity-my.sharepoint.com/personal/shengwei_huang_2022_mumail_ie/Documents/Microsoft%20Copilot%20Chat%20Files/%E7%8E%B0%E5%9C%A8%E7%9A%84%E4%BB%A3%E7%A0%81.txt)[3](https://maynoothuniversity-my.sharepoint.com/personal/shengwei_huang_2022_mumail_ie/Documents/Microsoft%20Copilot%20Chat%20Files/INCA%E6%8A%93%E5%8C%85%E7%AD%9B%E9%80%89%E7%BB%93%E6%9E%9C-%E5%88%86%E6%AE%B5.txt)
+	incaCommand(req, 0x09, sync)
+	if err := send(); err != nil {
+		return err
+	}
+	drain()
+	for _, command := range commands[:count] {
+		incaCommand(req, command.cmd, command.val)
+		if err := send(); err != nil {
+			return err
+		}
+	}
+	pause(lamzuCommandInterval)
+	drain()
 	incaSleep(req, 0x07, sleepSec)
-	dump12("[SEND sleep]", req)
-	if err := sendFeatureReport(path, req); err != nil {
-		return fmt.Errorf("sleep set failed: %w", err)
+	if err := send(); err != nil {
+		return err
 	}
-	time.Sleep(lamzuCommandInterval)
-	if getFeature(path, 0x00, resp) == nil {
-		dump12("[READ sleep]", resp)
+	drain()
+	if rawLOD != 0 {
+		incaCommand(req, 0x08, rawLOD)
+		if err := send(); err != nil {
+			return err
+		}
+		drain()
 	}
 	if trajectory != nil {
-		return writeTrajectory(dev, *trajectory, req)
+		return writeTrajectory(io, *trajectory, req, pause)
 	}
-
 	return nil
 }

@@ -7,6 +7,7 @@ import (
 )
 
 type uiImport struct {
+	revision        uint64
 	base            hub.State
 	source          hub.Config
 	options         hub.ImportOptions
@@ -32,6 +33,7 @@ func newImport(base hub.State, source hub.Config) *uiImport {
 // Recompute only when the user changes the import choices. The commit uses
 // this exact plan, including the revision and optical confirmation policy.
 func (p *uiImport) update() {
+	p.revision++
 	plan, err := hub.PlanImport(p.base, p.source, p.options)
 	p.plan, p.ready, p.warning, p.summary = plan, false, "", [5]string{}
 	if err != nil {

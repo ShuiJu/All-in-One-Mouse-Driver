@@ -33,8 +33,7 @@ func (u *nativeUI) selectedDevice() *hub.Device {
 
 func (u *nativeUI) incaTrajectorySupported() bool {
 	d := u.selectedDevice()
-	return d != nil && d.Brand == "lamzu" && d.TrajectorySupported && d.Status != "离线" &&
-		d.IdentityStatus != hub.IdentityCached && d.IdentityStatus != hub.IdentityDisconnected
+	return deviceOnline(d) && d.Brand == "lamzu" && d.TrajectorySupported && !u.state.Conflicts[d.Brand]
 }
 
 const devicesPerPage = 4

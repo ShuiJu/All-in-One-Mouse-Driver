@@ -125,21 +125,30 @@ func requiresScanTransition(d Device, p Parameters) bool {
 	return d.Brand == "rapoo" && p.RapooOptical.Set && p.RapooOptical.KeyScanHz > 1000
 }
 
-func (w *engineWork) apply(d Device, p Parameters, allowDiff bool) (applyCache, error) {
+type lamzuApplier interface {
+	applyLamzu(Device, Parameters) (Parameters, error)
+}
+
+func (w *engineWork) apply(d Device, p Parameters, allowDiff bool) (applyCache, Parameters, error) {
 	w.engine.attempts.Add(1)
-	next, err := w.applySettings(d, p, allowDiff)
+	next, actual, err := w.applySettings(d, p, allowDiff)
 	if err == nil {
 		w.engine.successes.Add(1)
 	}
-	return next, err
+	return next, actual, err
 }
 
-func (w *engineWork) applySettings(d Device, p Parameters, allowDiff bool) (applyCache, error) {
+func (w *engineWork) applySettings(d Device, p Parameters, allowDiff bool) (applyCache, Parameters, error) {
 	session := w.sessions[d.ID]
 	next := applyCache{want: p, generation: session.generation}
+	// Preserve the requested zero in the cache, but publish the observed LOD.
+	if hw, ok := w.engine.hw.(lamzuApplier); d.Brand == "lamzu" && ok {
+		actual, err := hw.applyLamzu(d, p)
+		return next, actual, err
+	}
 	hw, ok := w.engine.hw.(rapooApplier)
 	if d.Brand != "rapoo" || !ok {
-		return next, w.engine.hw.Apply(d, p)
+		return next, p, w.engine.hw.Apply(d, p)
 	}
 	var prev *rapoo.Baseline
 	c := w.last[d.ID]
@@ -148,7 +157,7 @@ func (w *engineWork) applySettings(d Device, p Parameters, allowDiff bool) (appl
 	}
 	slot, err := hw.ApplyRapoo(d, prev, p)
 	next.activeBank = &slot
-	return next, err
+	return next, p, err
 }
 
 type Counters struct {
@@ -1113,7 +1122,7 @@ func (e *Engine) stepContext(ctx context.Context, force bool, timer uint64) bool
 			cached, ok := w.last[id]
 			if activity || headsetBecameAvailable || !ok || !sameParameters(d.Brand, cached.want, p) || (cached.driftProfile != "" && cached.driftProfile != kind) {
 				e.writes.Add(1)
-				confirmed, applyErr := w.apply(*d, p, ok && !activity && !headsetBecameAvailable && !initialized && !force)
+				confirmed, actual, applyErr := w.apply(*d, p, ok && !activity && !headsetBecameAvailable && !initialized && !force)
 				if applyErr != nil {
 					if retryableHardwareError(applyErr) {
 						nextTargets[id] = true
@@ -1138,7 +1147,7 @@ func (e *Engine) stepContext(ctx context.Context, force bool, timer uint64) bool
 					}
 				} else {
 					w.last[id] = confirmed
-					readObserved(p)
+					readObserved(actual)
 					appliedNow = true
 					d.Profile = kind
 					d.Status = "已应用"
@@ -1384,7 +1393,7 @@ func (e *Engine) applyProfile(id, kind string, resolved bool) error {
 	err := errSessionChanged
 	var confirmed applyCache
 	if w.current(id) {
-		confirmed, err = w.apply(*d, params, false)
+		confirmed, params, err = w.apply(*d, params, false)
 		if err == nil {
 			e.writes.Add(1)
 		}

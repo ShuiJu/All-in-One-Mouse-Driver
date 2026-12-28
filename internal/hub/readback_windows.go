@@ -73,7 +73,7 @@ func (WindowsHardware) ReadSettingsOpt(d Device, includeOptical bool) (Parameter
 		}
 		return p, nil
 	}
-	return readLamzuSettings(d, d.TrajectorySupported)
+	return readLamzuSettings(d, nil)
 }
 
 func rapooParameters(s rapoo.Settings) Parameters {
@@ -92,7 +92,9 @@ func (WindowsHardware) ReadRapooProfileDefaultsOpt(d Device, includeOptical bool
 	return rapooParameters(s), bank, err
 }
 
-func readLamzuSettings(d Device, readTrajectory bool) (Parameters, error) {
+// A nil request is a full device read. After an apply, only managed fields
+// are required for confirmation, but still observe LOD for legacy profiles.
+func readLamzuSettings(d Device, request *Parameters) (Parameters, error) {
 	var p Parameters
 	values := map[byte][]byte{}
 	for _, cmd := range []byte{0x80, 0x89, 0x8b, 0x93, 0x87} {
@@ -126,7 +128,17 @@ func readLamzuSettings(d Device, readTrajectory bool) (Parameters, error) {
 	}
 	p.MotionSync = ms == 1
 	p.Sleep = int(values[0x87][7])<<8 | int(values[0x87][8])
-	if readTrajectory {
+	if lamzu.SupportsLOD(d.MousePID) {
+		lod, err := lamzu.ReadLOD(d.hid.l)
+		if err != nil && (request == nil || request.LOD != 0) {
+			return p, fmt.Errorf("读取 LAMZU 抬升高度失败：%w", err)
+		}
+		p.LOD = lod
+	}
+	if request != nil {
+		// ApplyLamzuSetting already confirmed any explicit trajectory write.
+		p.Trajectory = request.Trajectory
+	} else if d.TrajectorySupported {
 		trajectory, err := lamzu.ReadTrajectory(d.hid.l)
 		if err != nil {
 			return p, err
@@ -139,20 +151,23 @@ func readLamzuSettings(d Device, readTrajectory bool) (Parameters, error) {
 	}
 	return p, nil
 }
-func verifyApplied(d Device, want Parameters) error {
+
+func verifyApplied(d Device, want Parameters) (Parameters, error) {
 	var actual Parameters
 	var err error
 	if d.Brand == "lamzu" {
-		// ApplyLamzuSetting already confirmed any explicit trajectory write.
-		actual, err = readLamzuSettings(d, false)
-		want.Trajectory = ""
+		actual, err = readLamzuSettings(d, &want)
 	} else {
 		actual, err = (WindowsHardware{}).ReadSettings(d)
 	}
 	if err != nil {
-		return fmt.Errorf("设置已发送，但读回未确认：%w", err)
+		return Parameters{}, fmt.Errorf("设置已发送，但读回未确认：%w", err)
 	}
-	if !matchesParameters(d.Brand, actual, want) {
+	return actual, verifyReadback(d.Brand, actual, want)
+}
+
+func verifyReadback(brand string, actual, want Parameters) error {
+	if !matchesParameters(brand, actual, want) {
 		return platform.HIDVerification.Errorf("设置读回不一致：期望 %+v，实际 %+v", want, actual)
 	}
 	return nil

@@ -187,7 +187,7 @@ $config = @'
   "intervalMS": 1000,
   "profiles": [
     { "id": "daily", "name": "\u65e5\u5e38\u914d\u7f6e", "settings": {
-      "lamzu": { "mode": "office", "poll": 1000, "sleep": 30 },
+      "lamzu": { "mode": "office", "poll": 1000, "sleep": 30, "lod": 7, "trajectory": "stable" },
       "vaxee": { "mode": "standard", "poll": 1000, "trajectory": "stable" },
       "endgame": { "mode": "standard", "poll": 1000, "lod": 10, "powerSaving": 1, "deepSleep": 2 },
       "moondrop": { "micEnc": false, "micGainEnabled": true, "micGain": 15 }

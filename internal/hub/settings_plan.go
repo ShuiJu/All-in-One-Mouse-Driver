@@ -3,6 +3,7 @@ package hub
 import (
 	"fmt"
 
+	"mousehub/internal/lamzu"
 	"mousehub/internal/rapoo"
 )
 
@@ -151,6 +152,9 @@ func planSettings(from, to Device, src, dst Parameters, optical bool) SettingsPl
 		switch to.Brand {
 		case "lamzu":
 			p.Sleep = src.Sleep
+			if src.LOD != 0 && (!same || dst.LOD != 0) && lamzu.SupportsLOD(to.MousePID) {
+				p.LOD = src.LOD
+			}
 			if from.TrajectorySupported && to.TrajectorySupported && src.Trajectory != "" && (!same || dst.Trajectory != "") {
 				p.Trajectory = src.Trajectory
 			}

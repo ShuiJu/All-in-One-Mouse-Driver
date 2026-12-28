@@ -20,6 +20,9 @@ func QuerySetting(dev LamzuDeviceInfo, cmd byte) ([]byte, error) {
 }
 
 func querySetting(io platform.FeatureIO, cmd byte, buf []byte, pause func(time.Duration)) ([]byte, error) {
+	if len(buf) != 64 && len(buf) != 65 {
+		return nil, platform.HIDInvalid.Errorf("invalid LAMZU feature length: %d", len(buf))
+	}
 	if cmd == 0x87 {
 		incaSleep(buf, cmd, 0)
 	} else {
@@ -38,10 +41,14 @@ func querySetting(io platform.FeatureIO, cmd byte, buf []byte, pause func(time.D
 			continue
 		}
 		p := buf
-		if len(p) == 65 && p[0] == 0 {
+		if len(p) == 65 {
+			if p[0] != 0 {
+				malformed = true
+				continue
+			}
 			p = p[1:]
 		}
-		if cmd == 0x9e && (p[0] == 0xa2 || p[0] == 0xa3) && p[5] == cmd {
+		if (cmd == 0x9e || cmd == 0x88) && (p[0] == 0xa2 || p[0] == 0xa3) && p[5] == cmd {
 			malformed = true
 		}
 		if p[0] != 0xa1 || p[5] != cmd {
@@ -50,6 +57,12 @@ func querySetting(io platform.FeatureIO, cmd byte, buf []byte, pause func(time.D
 		if p[6] != 1 {
 			malformed = true
 			continue
+		}
+		if cmd == 0x88 {
+			if _, err := ParseLODReply(p); err != nil {
+				malformed = true
+				continue
+			}
 		}
 		if cmd == 0x9e {
 			if _, err := ParseTrajectoryReply(p); err != nil {
@@ -79,15 +92,27 @@ func ReadTrajectory(dev LamzuDeviceInfo) (TrajectoryMode, error) {
 	return ParseTrajectoryReply(reply)
 }
 
-func writeTrajectory(dev LamzuDeviceInfo, mode TrajectoryMode, req []byte) error {
+func ReadLOD(dev LamzuDeviceInfo) (int, error) {
+	reply, err := QuerySetting(dev, 0x88)
+	if err != nil {
+		return 0, err
+	}
+	return ParseLODReply(reply)
+}
+
+func writeTrajectory(io platform.FeatureIO, mode TrajectoryMode, req []byte, pause func(time.Duration)) error {
 	incaCommand(req, 0x1e, byte(mode))
-	if err := sendFeatureReport(dev.Path, req); err != nil {
+	if err := io.Set(req); err != nil {
 		return fmt.Errorf("LAMZU trajectory write failed: %w", err)
 	}
-	time.Sleep(lamzuCommandInterval)
-	actual, err := ReadTrajectory(dev)
+	pause(lamzuCommandInterval)
+	reply, err := querySetting(io, 0x9e, req, pause)
 	if err != nil {
 		return fmt.Errorf("LAMZU trajectory write was not confirmed: %w", err)
+	}
+	actual, err := ParseTrajectoryReply(reply)
+	if err != nil {
+		return err
 	}
 	if actual != mode {
 		return platform.HIDVerification.Errorf("LAMZU trajectory readback mismatch: requested %d, received %d", mode, actual)

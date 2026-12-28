@@ -2,6 +2,7 @@ package lamzu
 
 import (
 	"bytes"
+	"slices"
 	"testing"
 	"time"
 
@@ -94,9 +95,16 @@ type featureWire struct {
 	t             *testing.T
 	length, reads int
 	pending       bool
+	lod           byte
 }
 
 func (w *featureWire) Set(b []byte) error {
+	if w.lod != 0 {
+		if len(b) != w.length || b[0] != 0 || !bytes.Equal(b[len(b)-64:len(b)-56], []byte{0, 0, 2, 2, 1, 0x88, 1, 0}) {
+			w.t.Fatalf("LOD request: %x", b)
+		}
+		return nil
+	}
 	if len(b) != w.length || !bytes.Equal(b[len(b)-64:len(b)-55], []byte{0, 0, 2, 3, 0, 0x87, 1, 0, 0}) || b[0] != 0 {
 		w.t.Fatalf("sleep request: %x", b)
 	}
@@ -111,10 +119,109 @@ func (w *featureWire) Get(b []byte) error {
 	p := b[len(b)-64:]
 	if w.pending || w.reads == 1 {
 		p[0], p[63] = 0xa0, 0xff
+	} else if w.lod != 0 {
+		copy(p, []byte{0xa1, 0, 2, 2, 1, 0x88, 1, w.lod})
 	} else {
 		copy(p, []byte{0xa1, 0, 2, 3, 0, 0x87, 1, 0x02, 0x58})
 	}
 	return nil
+}
+
+func TestLODFeatureReports(t *testing.T) {
+	for tenths, raw := range map[int]byte{7: 0x87, 10: 1, 20: 2} {
+		if v, err := EncodeLOD(tenths); err != nil || v != raw {
+			t.Fatalf("encode %d: %02x, %v", tenths, v, err)
+		}
+		for _, n := range []int{64, 65} {
+			wire := &featureWire{t: t, length: n, lod: raw}
+			buf := make([]byte, n)
+			reply, err := querySetting(wire, 0x88, buf, func(time.Duration) {})
+			if err != nil || wire.reads != 2 || len(reply) != 64 {
+				t.Fatalf("LOD query: %x, %v", reply, err)
+			}
+			if got, err := ParseLODReply(buf); err != nil || got != tenths {
+				t.Fatalf("decode %02x: %d, %v", raw, got, err)
+			}
+		}
+	}
+	buf := make([]byte, 65)
+	copy(buf[1:], []byte{0xa1, 0, 2, 2, 1, 0x88, 1, 0x87})
+	for i := range 9 {
+		bad := bytes.Clone(buf)
+		bad[i] ^= 1
+		if _, err := ParseLODReply(bad); platform.HIDKind(err) != platform.HIDProtocol {
+			t.Fatalf("accepted corrupt byte %d", i)
+		}
+	}
+	if _, err := ParseLODReply(buf[1:64]); err == nil {
+		t.Fatal("accepted short report")
+	}
+}
+
+type lodWire struct {
+	commands     []byte
+	raw, written byte
+}
+
+func (w *lodWire) Set(b []byte) error {
+	p := b[len(b)-64:]
+	w.commands = append(w.commands, p[5])
+	if p[5] == 8 {
+		if b[0] != 0 || !bytes.Equal(p[:7], []byte{0, 0, 2, 2, 1, 8, 1}) || !bytes.Equal(p[8:], make([]byte, 56)) {
+			return platform.HIDInvalid.Errorf("bad LOD write: %x", b)
+		}
+		w.written = p[7]
+	}
+	return nil
+}
+
+func (w *lodWire) Get(b []byte) error {
+	if w.commands[len(w.commands)-1] == 0x9e {
+		copy(b[len(b)-64:], trajectoryReply(TrajStable))
+		return nil
+	}
+	copy(b[len(b)-64:], []byte{0xa1, 0, 2, 2, 1, 0x88, 1, w.raw})
+	return nil
+}
+
+func TestLODAndTrajectoryApplyOrder(t *testing.T) {
+	mode := TrajSmooth
+	apply := func(w *lodWire) error {
+		return applyLamzuSetting(w, make([]byte, 64), func(time.Duration) {}, Perf20000FPS, Poll8000, true, 600, &mode, 7)
+	}
+	w := &lodWire{}
+	if err := apply(w); platform.HIDKind(err) != platform.HIDProtocol || !bytes.Equal(w.commands, []byte{0x9e, 0x88}) {
+		t.Fatalf("invalid LOD allowed a partial write: %x, %v", w.commands, err)
+	}
+	w = &lodWire{raw: 1}
+	want := []byte{0x9e, 0x88, 0, 9, 0x0b, 0x13, 0x13, 0x0b, 7, 8, 0x1e, 0x9e}
+	// The wire keeps reporting stable, so the final trajectory check must fail.
+	if err := apply(w); platform.HIDKind(err) != platform.HIDVerification || !bytes.Equal(w.commands, want) || w.written != 0x87 {
+		t.Fatalf("combined apply: %x, wrote %02x, %v", w.commands, w.written, err)
+	}
+}
+
+func TestLODPreflightAndPreservation(t *testing.T) {
+	apply := func(w *lodWire, lod int) error {
+		return applyLamzuSetting(w, make([]byte, 65), func(time.Duration) {}, PerfOffice, Poll1000, false, 30, nil, lod)
+	}
+	w := &lodWire{}
+	if err := apply(w, 11); err == nil || len(w.commands) != 0 {
+		t.Fatalf("invalid LOD reached the wire: %x, %v", w.commands, err)
+	}
+	for _, raw := range []byte{0, 7, 0x81, 0x82, 0x15} {
+		w = &lodWire{raw: raw}
+		if err := apply(w, 7); platform.HIDKind(err) != platform.HIDProtocol || !bytes.Equal(w.commands, []byte{0x88}) {
+			t.Fatalf("bad preflight %02x: %x, %v", raw, w.commands, err)
+		}
+	}
+	for lod, want := range map[int]byte{0: 0, 7: 0x87, 10: 0, 20: 2} {
+		w = &lodWire{raw: 1}
+		if err := apply(w, lod); err != nil || w.written != want || slices.Contains(w.commands, 8) != (want != 0) ||
+			(w.commands[0] == 0x88) != (lod != 0) {
+			t.Fatalf("LOD %d: commands %x, wrote %02x, %v", lod, w.commands, w.written, err)
+		}
+	}
 }
 
 func TestFeatureLengthAndPendingReply(t *testing.T) {

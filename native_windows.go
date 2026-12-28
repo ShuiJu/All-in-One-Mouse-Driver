@@ -215,6 +215,7 @@ type nativeUI struct {
 	note                                 string
 	noteError                            bool
 	text                                 uiSceneText
+	layoutCache                          uiLayoutCache
 	upd                                  uiUpdateState
 }
 
@@ -790,6 +791,7 @@ func (u *nativeUI) suspendCanvas() {
 	releaseMouseImages()
 	u.hits, u.popupHits, u.dropdowns, u.editSpecs = nil, nil, nil, nil
 	u.text = uiSceneText{}
+	u.layoutCache = uiLayoutCache{}
 	if clean {
 		u.state = hub.State{}
 		u.config, u.draftBase, u.draftRevision = hub.Config{}, hub.Config{}, 0

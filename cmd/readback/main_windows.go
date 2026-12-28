@@ -35,7 +35,11 @@ func main() {
 			entry.Error = err.Error()
 		}
 		pages := map[string]string{}
-		for _, cmd := range []byte{0x80, 0x89, 0x8b, 0x93, 0x87} {
+		commands := []byte{0x80, 0x89, 0x8b, 0x93, 0x87}
+		if lamzu.SupportsLOD(identity.MousePID) {
+			commands = append(commands, 0x88)
+		}
+		for _, cmd := range commands {
 			b, err := lamzu.QuerySetting(d, cmd)
 			if err != nil {
 				pages[fmt.Sprintf("%02x", cmd)] = err.Error()

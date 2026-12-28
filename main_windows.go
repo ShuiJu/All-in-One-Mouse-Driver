@@ -18,7 +18,7 @@ import (
 	"time"
 )
 
-const appVersion = "V1.0.0"
+const appVersion = "V1.0.1"
 
 func main() {
 	runtime.LockOSThread()

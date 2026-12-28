@@ -24,6 +24,9 @@ func uiFixture(view, brand string) *nativeUI {
 		devices = devices[3:4]
 	} else if brand != "endgame" {
 		devices = []hub.Device{{ID: "test-device", Brand: brand, Name: brand + " device", TrajectorySupported: true, IdentityStatus: hub.IdentityCurrent}}
+		if brand == "lamzu" {
+			devices[0].MousePID = 0x0009
+		}
 	}
 	return &nativeUI{view: view, uiWindow: uiWindow{width: uiWidth, height: uiHeight}, config: hub.Clone(c), draftBase: c, draftRevision: 1,
 		state: hub.State{Config: c, Devices: devices, Events: []hub.Event{{Time: "12:34:56", Message: "配置已保存"}}}}
@@ -155,6 +158,69 @@ func TestVirtualDropdownLODAndScroll(t *testing.T) {
 	u.mouseUp(p)
 	if u.editingProfile != "p1" {
 		t.Fatalf("wrong scrolled profile selected: %q", u.editingProfile)
+	}
+}
+
+func TestLayoutRefreshesOpenPopupAndDraft(t *testing.T) {
+	u := uiFixture("parameters", "lamzu")
+	u.layout()
+	u.toggleDropdown("header:profile")
+	u.config.Profiles[1].Name = "新名称"
+	u.config.Profiles[1].Settings["lamzu"].LOD = 10
+	u.layout()
+	if len(u.popupHits) != 2 || u.activeDropdown().label(1) != "新名称" {
+		t.Fatal("open menu retained the old draft")
+	}
+	u.state.Config = hub.Clone(u.config)
+	area := u.popupHits[1].area
+	u.width, u.height = 1920, 1200
+	u.layout()
+	if u.popupHits[1].area == area {
+		t.Fatal("popup retained unscaled hit areas")
+	}
+	area = u.popupHits[1].area
+	p := point{area.L + 5, area.T + 5}
+	u.pressAt(p)
+	u.mouseUp(p)
+	if u.menuID != "" || len(u.popupHits) != 0 || u.text.profileTrigger != "新名称" || u.tuningParameters().LOD != 10 {
+		t.Fatal("popup action did not select the edited profile")
+	}
+	u.state.Config.Profiles[0].Name = "已保存"
+	u.layout()
+	if u.text.activeProfile != "已保存" || u.text.profileTrigger != "新名称" {
+		t.Fatal("committed profile and editing profile did not refresh independently")
+	}
+}
+
+func TestImportLayoutRevokesStaleActions(t *testing.T) {
+	u := uiFixture("profiles", "endgame")
+	u.importing = newImport(u.state, u.config)
+	u.layout()
+	clickTuningControl(t, u, "import:select:daily")
+	hitCenter(t, u, "import:commit")
+	clickTuningControl(t, u, "import:select:daily")
+	if u.importing.ready {
+		t.Fatal("selection callback retained the previous selection")
+	}
+	clickTuningControl(t, u, "import:select:game")
+	hitCenter(t, u, "import:commit")
+	u.state.ConfigRevision++
+	u.layout()
+	for _, h := range u.hits {
+		if h.id == "import:commit" {
+			t.Fatal("stale import remained actionable")
+		}
+	}
+}
+
+func TestLayoutTracksBatteryValues(t *testing.T) {
+	u := uiFixture("home", "endgame")
+	u.layout()
+	d := u.selectedDevice()
+	*d.Battery, *d.Charging = 37, true
+	u.layout()
+	if u.text.batteryPercent != "37%" || u.text.batteryCharge != "充电中" {
+		t.Fatal("battery labels did not follow the device snapshot")
 	}
 }
 
